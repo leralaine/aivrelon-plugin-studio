@@ -1,0 +1,232 @@
+package forge
+
+import java.nio.file.{Files, Path}
+import java.net.{Socket, InetSocketAddress}
+import java.util.concurrent.{ CompletableFuture, TimeUnit, TimeoutException}
+import scala.jdk.CollectionConverters.*
+import scala.util.{Try, Using}
+import scala.util.control.NonFatal
+
+object EntryPoint:
+  private val noise = """(?s)/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""".r
+  def runnable(f: SourceFile): Boolean =
+    val raw = f.code
+    val text = noise.replaceAllIn(raw, " ")
+    def has(pattern: String) = pattern.r.findFirstIn(text).isDefined
+    f.language match
+      case Language.Text => false
+      case Language.Java => has("""\bvoid\s+main\s*\(\s*(?:(?:final\s+)?(?:java\.lang\.)?String\s*(?:\[\s*\]|\.\.\.)\s*\w+)?\s*\)\s*(?:throws\s+[\w., ]+)?\s*\{""")
+      case Language.Kotlin => has("""\bfun\s+main\s*\(\s*(?:\w+\s*:\s*Array\s*<\s*String\s*>)?\s*\)\s*(?::\s*Unit\s*)?[={]""")
+      case Language.Go => has("""(?m)^\s*package\s+main\b""") && has("""\bfunc\s+main\s*\(\s*\)\s*\{""")
+      case Language.Cpp => has("""\b(?:int|auto|signed)\s+main\s*\([^)]*\)\s*(?:->\s*int\s*)?\{""")
+      case Language.Rust => has("""\bfn\s+main\s*\(\s*\)""")
+      case Language.Swift => has("""@main\b""") || (Path.of(f.name).getFileName.toString == "main.swift" && has("""(?m)^(?:try\b|await\b|(?:let|var)\s+|\w+(?:\.\w+)*\s*\()"""))
+      case Language.Python =>
+        """(?m)^if\s+__name__\s*==\s*['"]__main__['"]\s*:""".r.findFirstIn(raw.replaceAll("(?s)\"\"\".*?\"\"\"|'''.*?'''", "")).isDefined
+
+  def commands(f: SourceFile): List[Seq[String]] =
+    val n = Path.of(f.name).getFileName.toString
+    val run = Seq(if PlatformTools.windows then "./program.exe" else "./program")
+    f.language match
+      case Language.Text => throw IllegalArgumentException("No standalone runner")
+      case Language.Swift => List(Seq("swiftc") ++ (if f.code.contains("@main") then Seq("-parse-as-library") else Nil) ++ Seq(n,"-o",run.head.stripPrefix("./")), run)
+      case Language.Cpp => List(Seq("c++","-std=c++17",n,"-o",run.head.stripPrefix("./")), run)
+      case Language.Java =>
+        val src = noise.replaceAllIn(f.code," ")
+        val pkg = """(?m)^\s*package\s+([\w.]+)\s*;""".r.findFirstMatchIn(src).map(_.group(1) + ".").getOrElse("")
+        val cls = """\b(?:class|record|enum|interface)\s+(\w+)""".r.findFirstMatchIn(src).map(_.group(1)).getOrElse(n.stripSuffix(".java"))
+        List(Seq("javac","-d",".",n),Seq("java","-cp",".",pkg + cls))
+      case Language.Kotlin => List(Seq("kotlinc",n,"-include-runtime","-d","program.jar"), Seq("java","-jar","program.jar"))
+      case Language.Go => List(Seq("go","build","-o",run.head.stripPrefix("./"),n), run)
+      case Language.Rust => List(Seq("rustc",n,"-o",run.head.stripPrefix("./")), run)
+      case Language.Python => List(Seq("python3","-u",n))
+
+enum Gate(val title: String):
+  case Started extends Gate("No wait")
+  case Output extends Gate("Log contains")
+  case Port extends Gate("Local TCP port")
+  case Success extends Gate("Exit code 0")
+  override def toString = title
+
+case class Service(name: String, directory: String, command: String, gate: Gate = Gate.Started,
+                   matchText: String = "", timeout: Int = 60, included: Boolean = true):
+  override def toString = name
+  def plan: LaunchPlan =
+    require(name.nonEmpty, "Enter a service name")
+    require(directory.nonEmpty && Path.of(directory).isAbsolute && Files.isDirectory(Path.of(directory)), "Choose a working directory")
+    require(timeout >= 1 && timeout <= 86400, "Timeout must be 1–86400 seconds")
+    if gate == Gate.Port then require(matchText.toIntOption.exists(p => p > 0 && p <= 65535), "Enter a port from 1 to 65535")
+    if gate == Gate.Output then require(matchText.nonEmpty, "Enter a log fragment")
+    LaunchPlan(this, List(Service.arguments(command)))
+
+object Service:
+  def arguments(line: String): Seq[String] =
+    val result = Vector.newBuilder[String]
+    val word = StringBuilder()
+    var quote = 0.toChar
+    var escaped = false
+    var active = false
+    def finish(): Unit =
+      if active then result += word.toString
+      word.clear()
+      active = false
+    line.foreach { c =>
+      if escaped then
+        word += c
+        escaped = false
+      else if c == 92 && quote != 39 && !PlatformTools.windows then escaped = true
+      else if quote != 0 then
+        if c == quote then quote = 0.toChar else word += c
+      else if c == 34 || c == 39 then quote = c
+      else if c.isWhitespace then finish()
+      else word += c
+      if !c.isWhitespace || word.nonEmpty then active = true
+    }
+    require(!escaped && quote == 0, "Close the quote or escape in the command")
+    finish()
+    val args = result.result()
+    require(args.headOption.exists(_.nonEmpty), "Enter a launch command")
+    args
+
+case class LaunchPlan(service: Service, commands: List[Seq[String]], temporary: Boolean = false)
+object LaunchPlan:
+  def file(f: SourceFile): LaunchPlan =
+    require(EntryPoint.runnable(f), "No main entry point found")
+    val dir = Files.createTempDirectory("aivrelon-run-")
+    Files.writeString(dir.resolve(Path.of(f.name).getFileName), f.code)
+    LaunchPlan(Service(f.name, dir.toString, "", timeout = 300), EntryPoint.commands(f), true)
+
+
+final class Supervisor(event: (String, String, String) => Unit):
+  private val running = scala.collection.mutable.Map.empty[String, Job]
+  private var closed = false
+  private val path = PlatformTools.search
+  private def executable(name: String): String =
+    if name.contains("/") || Path.of(name).isAbsolute || name.contains(java.io.File.separator) then name
+    else PlatformTools.locate(name).getOrElse(throw IllegalArgumentException(s"$name not found. Install the toolchain or specify its full path."))
+  private def open(port: Int): Boolean =
+    Try(Using.resource(new Socket())(_.connect(new InetSocketAddress("127.0.0.1", port), 150))).isSuccess
+
+  def active: Set[String] = synchronized(running.keySet.toSet)
+  def start(plans: Seq[LaunchPlan]): Unit = synchronized {
+    require(!closed && plans.nonEmpty, "Select services to launch")
+    val names = plans.map(_.service.name)
+    require(names.distinct.size == names.size, "Service names must be unique")
+    val busy = names.filter(running.contains)
+    require(busy.isEmpty, "Already running or queued: " + busy.mkString(", "))
+    val jobs = plans.map(p => new Job(p))
+    jobs.foreach { j =>
+      running(j.spec.name) = j
+      j.report("Queued")
+    }
+    Thread.ofVirtual().start(() =>
+      var proceed = true
+      jobs.foreach { j =>
+        if !proceed || j.stopped then
+          j.finish("Skipped")
+          proceed = false
+        else proceed = j.launch()
+      }
+    )
+  }
+  def stop(name: String): Unit = synchronized { running.get(name).foreach(_.cancel()) }
+  def stopAll(): Unit = synchronized { running.values.toList.foreach(_.cancel()) }
+  def close(): Unit = synchronized {
+    closed = true
+    stopAll()
+  }
+
+  private class Job(plan: LaunchPlan):
+    val spec = plan.service
+    @volatile var stopped = false
+    @volatile private var child: Process = null
+    private val ready = CompletableFuture[Boolean]()
+    private val dir = Path.of(spec.directory)
+    private var done = false
+    def report(status: String, text: String = ""): Unit = event(spec.name, status, text)
+    def finish(status: String, reason: String = ""): Unit = Supervisor.this.synchronized {
+      if !done then
+        done = true
+        running.remove(spec.name)
+        report(status, reason)
+        ready.complete(false)
+        if plan.temporary then Try(Using.resource(Files.walk(dir))(_.iterator.asScala.toList.reverse.foreach(Files.deleteIfExists(_))))
+    }
+    def cancel(): Unit =
+      stopped = true
+      ready.complete(false)
+      val p = child
+      if p != null then
+        val tree = p.descendants().iterator.asScala.toList.reverse :+ p.toHandle
+        tree.foreach(h => Try(h.destroy()))
+        Thread.ofPlatform().start(() =>
+          Thread.sleep(500)
+          tree.filter(_.isAlive).foreach(h => Try(h.destroyForcibly()))
+        )
+    private def signal(): Unit = Supervisor.this.synchronized {
+      if !done && !stopped && !ready.isDone then
+        report(if spec.gate == Gate.Started then "Running" else "Ready")
+        ready.complete(true)
+    }
+    private def execute(): Unit =
+      try
+        var exit = 0
+        val it = plan.commands.iterator
+        while it.hasNext && exit == 0 && !stopped do
+          val args = it.next()
+          val cmd = executable(args.head) +: args.tail
+          val builder = new ProcessBuilder(cmd.asJava).directory(dir.toFile).redirectErrorStream(true)
+          builder.environment().put("PATH", path.mkString(java.io.File.pathSeparator))
+          val process = Supervisor.this.synchronized {
+            if stopped then throw InterruptedException()
+            report(if it.hasNext then "Compiling" else "Starting")
+            child = builder.start()
+            child
+          }
+          process.getOutputStream.close()
+          if !it.hasNext && spec.gate == Gate.Started then signal()
+          Using.resource(process.inputReader()) { reader =>
+            var line = reader.readLine()
+            while line != null do
+              report("", line)
+              if spec.gate == Gate.Output && line.contains(spec.matchText) then signal()
+              line = reader.readLine()
+          }
+          exit = process.waitFor()
+        if stopped then finish("Stopped")
+        else
+          if exit == 0 && spec.gate == Gate.Success then signal()
+          val missing = !ready.isDone && exit == 0
+          finish(if missing then "Not ready" else s"Exit $exit", if missing then "Exited before readiness" else "")
+      catch
+        case _: InterruptedException => finish("Stopped")
+        case NonFatal(e) =>
+          if child != null && child.isAlive then cancel()
+          finish("Failed", e.getMessage)
+    def launch(): Boolean =
+      try
+        if spec.gate == Gate.Port && open(spec.matchText.toInt) then
+          finish("Failed", "Port " + spec.matchText + " is already in use")
+          return false
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(spec.timeout)
+        Supervisor.this.synchronized {
+          if closed || stopped then finish("Stopped")
+          else Thread.ofVirtual().start(() => execute())
+        }
+        if spec.gate == Gate.Port then
+          while !ready.isDone && System.nanoTime() < deadline do
+            val p = child
+            if p != null && p.isAlive && open(spec.matchText.toInt) then signal()
+            else Thread.sleep(100)
+        ready.get(math.max(1L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
+      catch
+        case _: TimeoutException =>
+          Supervisor.this.synchronized {
+            report("Timeout", "Not ready after " + spec.timeout + "s. Remaining steps skipped.")
+            cancel()
+          }
+          false
+        case NonFatal(e) =>
+          finish("Failed", e.getMessage)
+          false
+

@@ -178,7 +178,12 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       cards.getChildren.add(card)
     }
     val empty = button("Start with a simple plugin")(createFrom("my-plugin")(Kit.addStarter))
-    val content = VBox(18, label("What should your plugin do?", "window-title"), ai, label("Or start from an example", "section-title"), cards,
+    val choose = button("Choose its source code…")(choosePort())
+    choose.disableProperty().bind(busy)
+    val port = VBox(10, label("Port a JetBrains plugin", "section-title"),
+      label("Themes and templates come over by themselves, actions and simple panels are rewritten by the AI. You see what is possible before anything starts.", "muted small wrap"), row(choose))
+    port.getStyleClass.add("card")
+    val content = VBox(18, label("What should your plugin do?", "window-title"), ai, port, label("Or start from an example", "section-title"), cards,
       label("Or from almost nothing", "section-title"), row(empty, label("One command that asks your AI about the selected code.", "muted small")))
     content.setMaxWidth(860)
     content.getStyleClass.add("page")
@@ -213,6 +218,63 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     }
   private def remembered: Vector[Path] = prefs.get("opened", "").linesIterator.toVector.flatMap(line => Try(Path.of(line)).toOption)
     .filter(folder => folder.isAbsolute && Files.isRegularFile(folder.resolve(PluginManifest.fileName)))
+
+  // A plugin of a JetBrains IDE
+
+  private def choosePort(): Unit =
+    val chooser = DirectoryChooser()
+    chooser.setTitle("Choose the folder with the source code of a JetBrains plugin")
+    Option(chooser.showDialog(stage)).foreach(folder => portFrom(folder.toPath))
+  private[studio] def portFrom(folder: Path): Unit =
+    say("Reading the plugin…")
+    InBackground(Porting.read(folder)) {
+      case Failure(error) =>
+        say("Nothing was ported")
+        fail("Cannot read this plugin", InBackground.message(error))
+      case Success(source) =>
+        say("Ready")
+        if project.isEmpty then askPort(source)
+    }
+
+  /** The whole report first. The code goes to the AI only after the button that says so. */
+  private def askPort(source: PortSource): Unit =
+    val kind = Option(provider.get)
+    val refusal = source.refusal.orElse(Option.when(kind.isEmpty)("No AI was found on this computer, so its code cannot be rewritten."))
+    val parts = label(if source.report.parts.isEmpty then source.report.text + "\nNothing here can come over to aivrelon." else source.report.text, "wrap soft")
+    val content = VBox(10, parts)
+    val wish = TextArea()
+    refusal match
+      case Some(reason) => content.getChildren.add(label(reason, "wrap"))
+      case None =>
+        val size = source.sources.map(_._2.length).sum
+        content.getChildren.add(label(s"${source.sources.size} files, ${(size / 1000).max(1)} thousand characters, will go to ${kind.get.displayName}:", "wrap"))
+        val names = ListView[String](FXCollections.observableArrayList(source.sources.map(_._1)*))
+        names.setAccessibleText("Files for the AI")
+        names.setPrefHeight(110)
+        names.setMinHeight(80)
+        content.getChildren.add(names)
+        if source.omitted.nonEmpty then content.getChildren.add(label(s"${source.omitted.size} more files do not fit. What depends on them may be left out.", "muted small wrap"))
+        wish.setPromptText("What matters to you? For example: only the action that sorts lines. You can leave it empty.")
+        wish.setAccessibleText("What matters to you")
+        wish.setWrapText(true)
+        wish.setPrefRowCount(2)
+        wish.setMinHeight(54)
+        content.getChildren.add(wish)
+    val scroll = ScrollPane(content)
+    scroll.setFitToWidth(true)
+    scroll.setPrefViewportHeight(400)
+    val rewrite = ButtonType("Port with " + kind.fold("AI")(_.displayName), ButtonBar.ButtonData.OK_DONE)
+    val plain = ButtonType(if refusal.isEmpty then "Without AI" else "Create", if refusal.isEmpty then ButtonBar.ButtonData.OTHER else ButtonBar.ButtonData.OK_DONE)
+    val buttons = Vector(if refusal.isEmpty || source.report.manifest.nonEmpty then ButtonType.CANCEL else ButtonType.CLOSE) ++
+      Option.when(source.report.manifest.nonEmpty)(plain) ++ Option.when(refusal.isEmpty)(rewrite)
+    val chosen = ui.dialog("Port a JetBrains plugin", source.report.name, scroll, 620, stage, buttons*).showAndWait().orElse(ButtonType.CANCEL)
+    if chosen == plain then createFrom(source.id) { folder =>
+      JetBrainsImport.make(source.report, folder)
+      Kit.addRules(folder)
+      Porting.remember(folder, source.report)
+    }
+    else if chosen == rewrite then
+      send("Port this JetBrains plugin to aivrelon." + (if wish.getText.isBlank then "" else "\n" + wish.getText.trim), None, Some(source))
 
   private def refreshPlugins(): Unit =
     val found = (Workspace.list(home) ++ remembered).distinct
@@ -443,12 +505,13 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
 
   private def pack(): Unit = for open <- project if save() do open.manifest match
     case Left(problems) => showReport(Some(PluginCheck.Report(false, "plugin.json has mistakes:" +: problems.map("  " + _))))
-    case Right(manifest) =>
+    case Right(manifest) if Porting.reminder(open.folder).forall(text => ui.confirm("Pack a ported plugin?", text, "Pack", stage)) =>
       val chooser = FileChooser()
       chooser.setTitle("Save the plugin as one file")
       chooser.setInitialFileName(s"${manifest.id}-${manifest.version}.aivplugin")
       chooser.getExtensionFilters.add(FileChooser.ExtensionFilter("aivrelon plugin", "*.aivplugin"))
       Option(chooser.showSaveDialog(stage)).foreach(file => packTo(open, file.toPath))
+    case _ => ()
   private[studio] def packTo(open: Workspace, target: Path): Unit =
     InBackground(open.pack(target)) {
       case Success(Right(_)) => say("Packed: " + target)
@@ -473,15 +536,15 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     chat.getChildren.add(box)
     Platform.runLater(() => chatScroll.setVvalue(1))
 
-  private def send(text: String, target: Option[Workspace]): Unit =
+  private def send(text: String, target: Option[Workspace], port: Option[PortSource] = None): Unit =
     if text.trim.nonEmpty && !busy.get && provider.get != null && save() then
       val kind = provider.get
       if target.nonEmpty then bubble("YOU", text, "user")
-      val prompt = Assistant.prompt(text.trim, target, if target.isEmpty then Vector.empty else earlier, report.filter(r => target.nonEmpty && !r.ok).map(_.toString))
+      val prompt = Assistant.prompt(text.trim, target, if target.isEmpty then Vector.empty else earlier, report.filter(r => target.nonEmpty && !r.ok).map(_.toString), port)
       busy.set(true)
       say(kind.displayName + " is working. This can take a few minutes.")
       Assistant.ask(kind, prompt) match
-        case Left(reason) => answered(Left(reason), text, target, kind)
+        case Left(reason) => answered(Left(reason), text, target, kind, port)
         case Right(started) =>
           request = Some(started)
           started.result.whenComplete((result, error) => Platform.runLater(() => answered(
@@ -489,23 +552,23 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
             else if result.cancelled then Left("Stopped.")
             else if result.timedOut then Left(kind.displayName + " did not finish in ten minutes.")
             else if result.exitCode != 0 || result.stdout.trim.isEmpty then Left(StudioWindow.refusal(kind, result.combinedOutput))
-            else Assistant.parse(result.stdout, target), text, target, kind)))
+            else Assistant.parse(result.stdout, target).flatMap(answer => port.fold(Right(answer))(Porting.merge(answer, _))), text, target, kind, port)))
 
-  private def answered(outcome: Either[String, Answer], text: String, target: Option[Workspace], kind: CliKind): Unit =
+  private def answered(outcome: Either[String, Answer], text: String, target: Option[Workspace], kind: CliKind, port: Option[PortSource]): Unit =
     busy.set(false)
     request = None
     if target == project then
       outcome match
         case Left(reason) =>
           say(reason.linesIterator.nextOption().getOrElse(""))
-          if target.isEmpty then (if reason != "Stopped." then fail("There is no plugin yet", reason)) else bubble("STUDIO", reason, "error")
+          if target.isEmpty then (if reason != "Stopped." then fail(if port.isEmpty then "There is no plugin yet" else "Nothing was ported", reason)) else bubble("STUDIO", reason, "error")
         case Right(answer) =>
           say(kind.displayName + " answered")
           if target.nonEmpty then
             earlier :+= text
             bubble(kind.displayName.toUpperCase, if answer.text.isEmpty then "Done." else answer.text, "assistant")
           if answer.changes.nonEmpty then
-            if review(answer) then apply(answer, target)
+            if review(answer) then apply(answer, text, target, kind, port)
             else if target.nonEmpty then bubble("STUDIO", "The changes were not saved.", "system")
     else say("The answer came after you left that plugin, so it was not used.")
 
@@ -533,7 +596,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     val dialog = ui.dialog("AI", "Save these changes?", content, 800, stage, ButtonType.CANCEL, ok)
     dialog.showAndWait().orElse(ButtonType.CANCEL) == ok
 
-  private def apply(answer: Answer, target: Option[Workspace]): Unit =
+  private def apply(answer: Answer, text: String, target: Option[Workspace], kind: CliKind, port: Option[PortSource]): Unit =
     val done = target match
       case Some(open) =>
         // The files may have changed while the question was open.
@@ -545,6 +608,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
           .flatMap("\"id\"\\s*:\\s*\"([a-z0-9][a-z0-9-]{0,62})\"".r.findFirstMatchIn(_).map(_.group(1))).getOrElse("my-plugin")
         Try(Workspace.create(home, id) { folder =>
           Kit.addRules(folder)
+          port.foreach(source => Porting.remember(folder, source.report))
           write(Workspace(folder), answer.changes).left.foreach(reason => throw IllegalStateException(reason))
         }).toEither.left.map(InBackground.message)
     done match
@@ -552,10 +616,10 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       case Right(open) =>
         if target.isEmpty then
           openPlugin(open)
-          bubble("YOU", idea.getText, "user")
-          bubble(provider.get.displayName.toUpperCase, answer.text, "assistant")
-          earlier = Vector(idea.getText)
-          idea.clear()
+          bubble("YOU", text, "user")
+          bubble(kind.displayName.toUpperCase, answer.text, "assistant")
+          earlier = Vector(text)
+          if port.isEmpty then idea.clear()
         else
           undo = answer.changes
           undoButton.setVisible(true)

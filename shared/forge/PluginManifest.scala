@@ -29,7 +29,7 @@ enum PluginAction:
   case Script
 
 case class PluginCommand(id: String, title: String, show: Set[String], shortcut: Option[String], action: PluginAction)
-case class PluginSnippet(name: String, languages: Vector[Language], text: String)
+case class PluginSnippet(name: String, languages: Vector[Language], text: String, fields: Vector[SnippetField] = Vector.empty, description: String = "")
 
 case class PluginManifest(
     id: String,
@@ -69,7 +69,7 @@ object PluginManifest:
   val placeholders: Vector[String] = PluginFormat.placeholders.map(_._1).filterNot(_.startsWith("input:"))
   /** What a script can hear about besides its own commands and panel. */
   val events: Vector[String] = PluginFormat.passive
-  private val maxBytes = 256 * 1024
+  private val maxBytes = 1024 * 1024
   private val idPattern = PluginFormat.idPattern.r
   private val reserved = Set("con", "prn", "aux", "nul") ++ (1 to 9).flatMap(n => Seq("com" + n, "lpt" + n))
 
@@ -77,7 +77,7 @@ object PluginManifest:
   def read(dir: Path): Either[Vector[PluginProblem], PluginManifest] =
     val file = dir.resolve(fileName)
     if !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) then Left(Vector(PluginProblem("", "There is no plugin.json in this folder.")))
-    else if Files.size(file) > maxBytes then Left(Vector(PluginProblem("", "plugin.json is larger than 256 KB.")))
+    else if Files.size(file) > maxBytes then Left(Vector(PluginProblem("", "plugin.json is larger than 1 MB.")))
     else Try(Files.readString(file)).toEither.left.map(_ => Vector(PluginProblem("", "plugin.json is not UTF-8 text.")))
       .flatMap(parse(_, name => insideFile(dir, name) ||
         // The jar of a plugin with sources is built when it is installed.
@@ -170,14 +170,23 @@ object PluginManifest:
       if known.isEmpty then reader.fail(s"languages[$index]", unknown(name, Language.values.map(_.title).toVector))
       known
     }
-    PluginSnippet(reader.text("name", 60), if reader.has("languages") then languages else Language.values.toVector, reader.text("text", 20000))
+    val fields = reader.objects("fields", 30).map { field =>
+      field.only(PluginFormat.snippetField.keys)
+      val name = field.text("name", 60)
+      if name.nonEmpty && !SnippetField.valid(name) then field.fail("name", "Use letters, digits and _, for example \"NAME\".")
+      SnippetField(name, field.plain("value", 1000))
+    }
+    PluginSnippet(reader.text("name", 60), if reader.has("languages") then languages else Language.values.toVector, reader.text("text", 20000), fields,
+      reader.optional("description", 300).getOrElse(""))
 
   private def theme(reader: Reader): ThemeDefinition =
     val keys = PluginFormat.theme.keys
     reader.only(keys)
     val before = reader.count
-    val Vector(id, name, base, background, panel, text, muted, accent, code) = keys.map(reader.text(_)): @unchecked
-    val theme = ThemeDefinition(id, name, base, background, panel, text, muted, accent, code)
+    val Vector(id, name, base, background, panel, text, muted, accent, code) = keys.filterNot(ThemeDefinition.codeColours.contains).map(reader.text(_)): @unchecked
+    val colours = ThemeDefinition.codeColours.flatMap(key => reader.optional(key).map(key -> _)).toMap
+    colours.foreach((key, value) => if !value.matches("#[0-9a-fA-F]{6}") then reader.fail(key, "Write a colour as #RRGGBB."))
+    val theme = ThemeDefinition(id, name, base, background, panel, text, muted, accent, code, colours)
     if reader.count == before then ThemeContract.validate(theme).left.foreach(reader.fail("", _))
     theme
 

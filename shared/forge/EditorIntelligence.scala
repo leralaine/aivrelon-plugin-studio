@@ -3,7 +3,7 @@ package forge
 import scala.collection.mutable
 import scala.util.matching.Regex
 
-case class Completion(label: String, insert: String, detail: String)
+case class Completion(label: String, insert: String, detail: String, fields: Vector[SnippetField] = Vector.empty)
 case class Diagnostic(line: Int, column: Int, message: String, suggestion: String, fixedCode: Option[String])
 
 object CompletionEngine:

@@ -28,7 +28,7 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
     val open = button("Show folder")(showFolder())
     val refresh = iconButton("Read the plugins folder again", "refresh")(reload())
     val header = VBox(2, label("Plugins", "section-title"),
-      label("Add buttons, AI requests, snippets and themes. You can also drop an .aivplugin file or a plugin folder here.", "muted small wrap"))
+      label("Add buttons, AI requests, snippets and themes. You can also drop an .aivplugin file, a plugin folder or a plugin of a JetBrains IDE here.", "muted small wrap"))
     val box = VBox(14, header, row(install, folder, open, space(), refresh), cards)
     box.setOnDragOver(event =>
       if event.getDragboard.hasFiles && event.getDragboard.getFiles.size == 1 then event.acceptTransferModes(TransferMode.COPY)
@@ -98,7 +98,8 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
   private def chooseFile(): Unit =
     val chooser = FileChooser()
     chooser.setTitle("Choose a plugin")
-    chooser.getExtensionFilters.add(FileChooser.ExtensionFilter("aivrelon plugin", "*.aivplugin", "*.zip"))
+    chooser.getExtensionFilters.addAll(FileChooser.ExtensionFilter("Plugins", "*.aivplugin", "*.zip", "*.jar", "*.icls", "*.json", "*.xml"),
+      FileChooser.ExtensionFilter("aivrelon plugin", "*.aivplugin"), FileChooser.ExtensionFilter("JetBrains plugin, theme or templates", "*.zip", "*.jar", "*.icls", "*.json", "*.xml"))
     Option(chooser.showOpenDialog(owner())).foreach(file => prepare(file.toPath))
 
   private def chooseFolder(): Unit =
@@ -118,6 +119,57 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
 
   private[forge] def prepare(source: Path): Unit =
     status("Checking " + source.getFileName)
+    InBackground(JetBrainsImport.recognizes(source)) { found =>
+      if found.getOrElse(false) then port(source) else prepareOwn(source)
+    }
+
+  /** A plugin of a JetBrains IDE: what can come over is made into a plugin of ours, and the user sees the whole report before anything is installed. */
+  private def port(source: Path): Unit =
+    InBackground {
+      val report = JetBrainsImport.read(source)
+      val folder = Files.createTempDirectory("aivrelon-port-")
+      try
+        JetBrainsImport.make(report, folder)
+        report -> Option.when(report.manifest.nonEmpty)(store.prepare(folder))
+      finally
+        Files.deleteIfExists(folder.resolve(PluginManifest.fileName))
+        Files.deleteIfExists(folder)
+    } {
+      case Failure(error) =>
+        status("Plugin was not installed")
+        ui.error("Cannot read this plugin", InBackground.message(error), owner())
+      case Success((report, None)) =>
+        status("Nothing of this plugin can come over by itself")
+        val dialog = ui.dialog("Plugin", if report.parts.isEmpty then "This is not a plugin that aivrelon knows" else "Nothing comes over by itself",
+          scrolled(label(if report.parts.isEmpty then "There are no themes, templates or actions in this file." else report.text, "wrap soft")), 520, owner(), ButtonType.CLOSE)
+        dialog.show()
+      case Success((report, Some(plugin))) => ask(plugin, Some(report))
+    }
+  private def scrolled(content: Node): ScrollPane =
+    val scroll = ScrollPane(content)
+    scroll.setFitToWidth(true)
+    scroll.setPrefViewportHeight(260)
+    scroll
+
+  /** A piece of window and code in the colours of a theme. */
+  private def preview(theme: ThemeDefinition): Node =
+    val tokens = Theme.Tokens(Theme.custom(theme), theme.accent, .75, 1)
+    def piece(text: String, colour: String) =
+      val l = Label(text)
+      l.setStyle(s"-fx-text-fill: $colour; -fx-font-family: \"Monospaced\";")
+      l
+    def colour(name: String, fallback: String) = theme.code.getOrElse(name, fallback)
+    val code = VBox(2, HBox(piece("class ", colour("keyword", theme.accent)), piece("Shop", colour("type", theme.text)), piece(" {", colour("codeText", theme.text))),
+      HBox(piece("  open", colour("call", theme.text)), piece("(", colour("codeText", theme.text)), piece("\"Hi\"", colour("string", theme.muted)), piece(", ", colour("codeText", theme.text)), piece("7", colour("number", theme.accent)), piece(")", colour("codeText", theme.text))),
+      HBox(piece("  // done", colour("comment", theme.muted))))
+    code.setStyle(s"-fx-background-color: ${theme.codeBackground}; -fx-background-radius: 6; -fx-padding: 8;")
+    val name = Label(theme.name)
+    name.setStyle(s"-fx-text-fill: ${theme.text}; -fx-font-weight: bold;")
+    val box = VBox(6, name, code)
+    box.setStyle(tokens.variables + s" -fx-background-color: ${theme.background}; -fx-background-radius: 9; -fx-padding: 10;")
+    box
+
+  private def prepareOwn(source: Path): Unit =
     InBackground(store.prepare(source)) {
       case Failure(error: PluginError) =>
         status("Plugin was not installed")
@@ -152,13 +204,17 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
         reload()
     }
 
-  private def ask(plugin: PreparedPlugin): Unit =
+  private def ask(plugin: PreparedPlugin, ported: Option[PortReport] = None): Unit =
     val manifest = plugin.manifest
     val headline = plugin.replaces match
       case None => s"Install ${manifest.name} ${manifest.version}?"
       case Some(old) if old.version == manifest.version => s"Install ${manifest.name} ${manifest.version} again?"
       case Some(old) => s"Replace ${manifest.name} ${old.version} with ${manifest.version}?"
-    val agreed = consent(headline, manifest, if plugin.replaces.isEmpty then "Install" else "Replace")
+    val extra = ported.toVector.flatMap { report =>
+      val themes = manifest.themes.take(6).map(preview)
+      Option.when(themes.nonEmpty)(FlowPane(8, 8, themes*)).toVector :+ scrolled(label(report.text, "wrap soft"))
+    }
+    val agreed = consent(headline, manifest, if plugin.replaces.isEmpty then "Install" else "Replace", extra)
     InBackground {
       if agreed then
         release(manifest.id)
@@ -185,13 +241,13 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
       case _ => reload()
     }
 
-  private def consent(headline: String, manifest: PluginManifest, action: String): Boolean =
+  private def consent(headline: String, manifest: PluginManifest, action: String, extra: Vector[Node] = Vector.empty): Boolean =
     val lines = Vector(label(PluginPage.details(manifest), "muted small")) ++
       Vector(manifest.description).filter(_.nonEmpty).map(label(_, "wrap soft")) ++
       Vector(label(PluginPage.consentText(manifest), "wrap soft")) ++
-      PluginPage.warning(manifest).map(label(_, "wrap danger-text"))
+      PluginPage.warning(manifest).map(label(_, "wrap danger-text")) ++ extra
     val ok = ButtonType(action, ButtonBar.ButtonData.OK_DONE)
-    val dialog = ui.dialog("Plugin", headline, VBox(10, lines*), 480, owner(), ButtonType.CANCEL, ok)
+    val dialog = ui.dialog("Plugin", headline, VBox(10, lines*), if extra.isEmpty then 480 else 600, owner(), ButtonType.CANCEL, ok)
     dialog.showAndWait().orElse(ButtonType.CANCEL) == ok
 
   private def askRemove(plugin: InstalledPlugin): Unit =

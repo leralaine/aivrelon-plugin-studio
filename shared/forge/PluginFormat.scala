@@ -2,7 +2,7 @@ package forge
 
 /** What a value in plugin.json, an action or a panel may be. */
 enum FieldKind:
-  case Text(max: Int = 4000, pattern: Option[String] = None, values: Vector[String] = Vector.empty)
+  case Text(max: Int = 4000, pattern: Option[String] = None, values: Vector[String] = Vector.empty, empty: Boolean = false)
   case Number, Flag, AnyId
   case Texts(values: Vector[String] = Vector.empty, max: Int = 200)
   case Objects(shape: PluginShape, max: Int = 200)
@@ -45,11 +45,18 @@ object PluginFormat:
       may("insert", Text(20000), "Text that replaces the selection. Placeholders work.", "Текст, который встанет на место выделенного. Работают подстановки."),
       may("run", Texts(), "A program and its arguments, one per item, without a shell. Placeholders work in arguments only.", "Программа и её аргументы, каждый отдельно. Подстановки работают только в аргументах.")))
 
+  val snippetField: PluginShape = PluginShape("fields", "A place to fill in.", "Место для ввода.", Vector(
+    need("name", Text(60, Some("[A-Za-z_][A-Za-z0-9_]*")), "The name between the $ signs.", "Имя между знаками $."),
+    may("value", Text(1000, empty = true), "Text that stands there first.", "Что стоит там сначала.")))
+
   val snippet: PluginShape = PluginShape("snippets", "A piece of code inserted by typing the start of its name and pressing Ctrl+Space.",
     "Шаблон кода. Вставляется, если набрать начало его имени и нажать Ctrl+Space.", Vector(
       need("name", Text(60), "The name to type. Use letters and digits only.", "Имя, которое набирают. Лучше только буквы и цифры."),
       may("languages", Texts(Language.values.map(_.title).toVector), "Languages where it is offered. Without it, all.", "Для каких языков предлагать. Если не указано, для всех."),
-      need("text", Text(20000), "The code. Placeholders do not work here.", "Сам код. Подстановки здесь не работают.")))
+      need("text", Text(20000), "The code. Placeholders do not work here. With fields, $NAME$ marks the place of a field and $END$ the last place of the cursor.",
+        "Сам код. Подстановки здесь не работают. Если есть `fields`, `$NAME$` отмечает место для ввода, а `$END$` — где в конце встанет курсор."),
+      may("fields", Objects(snippetField, 30), "Places to fill in. Tab goes to the next one, the same name is filled in everywhere at once.", "Места для ввода. Tab переходит к следующему, одинаковые имена заполняются вместе."),
+      may("description", Text(300), "Shown in the list beside the name.", "Пояснение в списке рядом с именем.")))
 
   val theme: PluginShape = PluginShape("themes", "A colour theme. Contrast of text to background must be at least 4.5, of accent to codeBackground at least 3.",
     "Цветовая тема. Контраст текста с фоном не меньше 4.5, акцента с фоном кода не меньше 3.", Vector(
@@ -61,7 +68,14 @@ object PluginFormat:
       need("text", colour, "Main text.", "Основной текст."),
       need("muted", colour, "Secondary text.", "Второстепенный текст."),
       need("accent", colour, "Buttons and highlights.", "Кнопки и выделение."),
-      need("codeBackground", colour, "Editor background.", "Фон редактора.")))
+      need("codeBackground", colour, "Editor background.", "Фон редактора."),
+      may("codeText", colour, "Ordinary code. The colours of the code are chosen by aivrelon when they are missing.", "Обычный код. Если цвета кода не указать, aivrelon подберёт их сама."),
+      may("keyword", colour, "Keywords.", "Ключевые слова."),
+      may("string", colour, "Strings.", "Строки."),
+      may("number", colour, "Numbers.", "Числа."),
+      may("comment", colour, "Comments.", "Комментарии."),
+      may("type", colour, "Names of types.", "Имена типов."),
+      may("call", colour, "Calls of functions.", "Вызовы функций.")))
 
   val manifest: PluginShape = PluginShape("plugin.json", "The plugin itself.", "Сам плагин.", Vector(
     may("$schema", Text(), "Lets editors check the file while you type: \"./plugin.schema.json\".", "Помогает редакторам проверять файл при наборе: `./plugin.schema.json`."),

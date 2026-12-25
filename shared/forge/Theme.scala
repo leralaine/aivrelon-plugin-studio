@@ -4,7 +4,8 @@ import javafx.scene.paint.Color
 
 /** Source colours of a theme. Everything the stylesheet uses is derived from these in one place. */
 case class Palette(light: Boolean, stops: Vector[String], glowTop: String, glowBottom: String,
-                   solid: String, text: String, soft: String, muted: String, code: String, flat: Boolean = false)
+                   solid: String, text: String, soft: String, muted: String, code: String, flat: Boolean = false,
+                   syntax: Map[String, String] = Map.empty)
 
 object Theme:
   val palettes: Map[String,Palette] = Map(
@@ -30,7 +31,7 @@ object Theme:
     val far = if light then bg.interpolate(Color.WHITE,.35) else bg.interpolate(Color.BLACK,.35)
     val near = bg.interpolate(Color.web(t.accent),.22)
     Palette(light,Vector(near,bg,far,near).map(hex),t.accent,t.accent,t.panel,t.text,
-      hex(Color.web(t.text).interpolate(Color.web(t.muted),.24)),t.muted,t.codeBackground)
+      hex(Color.web(t.text).interpolate(Color.web(t.muted),.24)),t.muted,t.codeBackground,syntax = t.code)
 
   def hex(c: Color): String =
     def b(v: Double) = (v * 255).round.toInt
@@ -84,8 +85,12 @@ object Theme:
     val accentText = readable(accent,solid,if p.light then Color.BLACK else Color.WHITE,4.5)
     private def signal(s: String) = readable(Color.web(s),solid,if p.light then Color.BLACK else Color.WHITE,4.5)
     private val codeLight = luminance(code) > .4
-    val codeText = Color.web(if codeLight then "#1b2145" else "#f2f4ff")
-    private def syntax(dark: String, light: String) = Color.web(if codeLight then light else dark)
+    // Colours of a theme stay as they are while they can be read; on a lighter or darker editor they follow it.
+    private def own(name: String, ratio: Double): Option[Color] =
+      p.syntax.get(name).map(c => readable(Color.web(c),code,if codeLight then Color.BLACK else Color.WHITE,ratio))
+    val codeText = own("codeText",4.5).getOrElse(Color.web(if codeLight then "#1b2145" else "#f2f4ff"))
+    private def syntax(name: String, dark: String, light: String) =
+      own(name,if name == "comment" then 2.2 else 3).getOrElse(Color.web(if codeLight then light else dark))
 
     val variables: String =
       val border = if p.flat then .42 else mix(.16,.22,glass)
@@ -102,9 +107,9 @@ object Theme:
         "text" -> text, "text-soft" -> soft, "muted" -> muted,
         "console" -> alpha(if p.light then Color.WHITE else Color.web("#0c1229"),if p.light then .28 else .34),
         "code-bg" -> code, "code-text" -> codeText, "code-muted" -> alpha(codeText,.58), "code-line" -> alpha(codeText,.05),
-        "syn-keyword" -> syntax("#e59aff","#8a2fb0"), "syn-number" -> syntax("#b8adff","#5a45c8"),
-        "syn-type" -> syntax("#7edaff","#0b6a94"), "syn-call" -> syntax("#76f2ce","#0b6e54"),
-        "syn-string" -> syntax("#ffde81","#8a5a00"), "syn-comment" -> syntax("#a2afcf","#5d6684"),
+        "syn-keyword" -> syntax("keyword","#e59aff","#8a2fb0"), "syn-number" -> syntax("number","#b8adff","#5a45c8"),
+        "syn-type" -> syntax("type","#7edaff","#0b6a94"), "syn-call" -> syntax("call","#76f2ce","#0b6e54"),
+        "syn-string" -> syntax("string","#ffde81","#8a5a00"), "syn-comment" -> syntax("comment","#a2afcf","#5d6684"),
         "accent" -> accent, "accent-strong" -> accentStrong, "on-accent" -> onAccent, "accent-text" -> accentText,
         "success" -> signal("#3fbf7f"), "warning" -> signal("#e0a030"), "danger" -> signal("#f0646e")
       )
