@@ -150,12 +150,36 @@ object CompletionEngine:
     else if name.regionMatches(true, 0, typed, 0, typed.length) then Some(2)
     else if typed.length < 2 then None
     else if humps(name, typed, 0, 0) then Some(3)
-    else Option.when(name.toLowerCase.contains(typed.toLowerCase))(4)
+    else if name.toLowerCase.contains(typed.toLowerCase) then Some(4)
+    else Option.when(typed.length >= 3 && near(name, typed))(guess)
   private def humps(name: String, typed: String, at: Int, done: Int): Boolean =
     done == typed.length || {
       def starts(i: Int) = i == 0 || name(i).isUpper && !name(i - 1).isUpper || name(i - 1) == '_' || name(i - 1) == ' '
       // Either the next letter of this part, or the first letter of a later one. The first letter typed begins the name.
       (at until name.length).exists(i => name(i).toLower == typed(done).toLower && (if done == 0 then i == 0 else i == at || starts(i)) && humps(name, typed, i + 1, done + 1))
+    }
+  /** The fit of a name that is only found by forgiving a typo. */
+  val guess = 5
+  /** One wrong, missing, extra or swapped letter; two in a long word. The first letter is right, or swapped with the second. */
+  private def near(name: String, typed: String): Boolean =
+    val t = typed.toLowerCase
+    val n = name.toLowerCase
+    val allowed = if t.length < 7 then 1 else 2
+    n.nonEmpty && (n(0) == t(0) || n.length > 1 && n(0) == t(1) && n(1) == t(0)) && {
+      val beginning = n.take(t.length + allowed)
+      // The distance from what was typed to every beginning of the name, swaps counted as one.
+      var before = Array.empty[Int]
+      var last = Array.tabulate(beginning.length + 1)(identity)
+      for i <- 1 to t.length do
+        val row = new Array[Int](beginning.length + 1)
+        row(0) = i
+        for j <- 1 to beginning.length do
+          var best = math.min(last(j) + 1, row(j - 1) + 1).min(last(j - 1) + (if t(i - 1) == beginning(j - 1) then 0 else 1))
+          if i > 1 && j > 1 && t(i - 1) == beginning(j - 2) && t(i - 2) == beginning(j - 1) then best = best.min(before(j - 2) + 1)
+          row(j) = best
+        before = last
+        last = row
+      last.drop((t.length - allowed).max(1)).exists(_ <= allowed)
     }
   private val identifier = "[A-Za-z_][A-Za-z0-9_]{2,}".r
   /** Names that the file already uses and that fit what is being typed, the word under the cursor left out. */
@@ -181,7 +205,7 @@ object CompletionEngine:
   def completions(language: Language, prefix: String): Vector[Completion] =
     val normalized = prefix.trim.toLowerCase
     val short = templates.getOrElse(language,Vector.empty)
-    (short ++ byLanguage.getOrElse(language,Vector.empty).filterNot(c => short.exists(_.label == c.label)) ++ (if own(language) then Vector.empty else common)).filter(c => normalized.isEmpty || c.label.toLowerCase.startsWith(normalized))
+    (short ++ byLanguage.getOrElse(language,Vector.empty).filterNot(c => short.exists(_.label == c.label)) ++ (if own(language) then Vector.empty else common)).filter(c => normalized.isEmpty || c.label.toLowerCase.startsWith(normalized) || rank(c.label, prefix.trim).contains(guess))
       .distinctBy(_.label).sortBy(_.label)
 
   def predict(language: Language, beforeCaret: String): Option[String] =
