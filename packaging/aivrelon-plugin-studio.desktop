@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=aivrelon Plugin Studio
+Comment=Make plugins for aivrelon
+Exec=aivrelon-plugin-studio
+Icon=aivrelon-plugin-studio
+Terminal=false
+Categories=Development;
+StartupWMClass=studio.Main
