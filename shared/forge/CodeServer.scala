@@ -94,7 +94,7 @@ object CodeServer:
 final class ServerProcess(command: Vector[String], root: Path, environment: Map[String, String], received: JsonObject => Unit, ended: () => Unit):
   private val process =
     val builder = ProcessBuilder(command*).directory(root.toFile)
-    builder.environment().put("PATH", PlatformTools.search.mkString(java.io.File.pathSeparator))
+    PlatformTools.putPath(builder.environment(), PlatformTools.search.mkString(java.io.File.pathSeparator))
     environment.foreach((name, value) => builder.environment().put(name, value))
     builder.redirectError(ProcessBuilder.Redirect.DISCARD).start()
   private val output = process.getOutputStream

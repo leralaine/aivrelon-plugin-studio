@@ -76,6 +76,10 @@ object PlatformTools:
   /** A program named by its path inside a folder. Windows looks for it beside aivrelon instead, so the whole path is said. */
   def inside(folder: Path, name: String): String =
     if (name.contains('/') || name.contains(java.io.File.separatorChar)) && !Path.of(name).isAbsolute then folder.resolve(name).normalize.toString else name
+  /** Gives a program the folders to look in. Windows calls the variable "Path", and a second one named "PATH" beside it breaks MSBuild. */
+  def putPath(environment: java.util.Map[String, String], folders: String): Unit =
+    environment.keySet.removeIf(_.equalsIgnoreCase("PATH"))
+    environment.put("PATH", folders)
   /** A tool that a service starts. In Windows npm and its relatives are .cmd files beside a script for other systems. */
   def program(name: String): Option[String] =
     if name.contains("/") || Path.of(name).isAbsolute then Some(name).filter(path => Files.isRegularFile(Path.of(path)))

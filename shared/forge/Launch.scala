@@ -213,7 +213,7 @@ final class Supervisor(event: (String, String, String) => Unit):
           val args = it.next()
           val cmd = executable(PlatformTools.inside(dir, args.head)) +: args.tail
           val builder = new ProcessBuilder(cmd.asJava).directory(dir.toFile).redirectErrorStream(true)
-          builder.environment().put("PATH", path.mkString(java.io.File.pathSeparator))
+          PlatformTools.putPath(builder.environment(), path.mkString(java.io.File.pathSeparator))
           val process = Supervisor.this.synchronized {
             if stopped then throw InterruptedException()
             report(if it.hasNext then "Compiling" else "Starting")
