@@ -63,6 +63,21 @@ object PythonHome:
   def inside(folder: Path): Path = if PlatformTools.windows then folder.resolve(".venv").resolve("Scripts").resolve("python.exe") else folder.resolve(".venv").resolve("bin").resolve("python")
   def of(folder: Path): String = Some(inside(folder)).filter(Files.isExecutable(_)).fold(name)(_.toString)
 
+/** How a JVM program of many files starts when no build tool says it. */
+object JvmMain:
+  private def clean(code: String): String = code.replaceAll("(?s)/\\*.*?\\*/|\"\"\".*?\"\"\"|\"(?:\\\\.|[^\"\\\\\\n])*+\"|//[^\\n]*", " ")
+
+  /** The class that holds `main`, with its package. */
+  def name(file: SourceFile): String =
+    val code = clean(file.code)
+    val pkg = """(?m)^\s*package\s+([\w.]+)""".r.findFirstMatchIn(code).map(_.group(1) + ".").getOrElse("")
+    val base = file.name.split('/').last.replaceFirst("\\.\\w+$", "")
+    def first(pattern: String) = pattern.r.findFirstMatchIn(code).map(_.group(1))
+    pkg + (file.language match
+      case Language.Kotlin => base.capitalize + "Kt"
+      case Language.Scala => first("""@main\s+def\s+(\w+)""").orElse(first("""\bobject\s+(\w+)""")).getOrElse(base)
+      case _ => first("""\bpublic\s+(?:final\s+)?(?:class|record|enum|interface)\s+(\w+)""").orElse(first("""\b(?:class|record|enum|interface)\s+(\w+)""")).getOrElse(base))
+
 /** A program that belongs to a project runs where it lies, with its neighbours, data and packages. */
 object InPlace:
   private def above(folder: Path, root: Path, files: String*): Option[Path] =
