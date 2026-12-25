@@ -43,6 +43,12 @@ object CompletionEngine:
       Completion("listOf", "listOf()", "List"),
       Completion("println", "println(\"\")", "Standard output")
     ),
+    Language.Scala -> Vector(
+      Completion("def", "def name(): Unit =\n  ", "Method"),
+      Completion("case class", "case class Name()", "Data class"),
+      Completion("@main", "@main def run(): Unit =\n  ", "Start of a program"),
+      Completion("println", "println(\"\")", "Standard output")
+    ),
     Language.Cpp -> Vector(
       Completion("for", "for (const auto& item : items) {\n    \n}", "Range-based for"),
       Completion("cout", "std::cout << \"\" << std::endl;", "Standard output"),

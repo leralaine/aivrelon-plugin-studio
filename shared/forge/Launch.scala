@@ -24,6 +24,7 @@ object EntryPoint:
           .exists(line => !line.matches("(namespace|public|internal|private|protected|abstract|sealed|static|partial|file|readonly|class|struct|interface|enum|record|delegate|extern|unsafe|ref)\\b.*|[{}].*"))
       case Language.Java => has("""\bvoid\s+main\s*\(\s*(?:(?:final\s+)?(?:java\.lang\.)?String\s*(?:\[\s*\]|\.\.\.)\s*\w+)?\s*\)\s*(?:throws\s+[\w., ]+)?\s*\{""")
       case Language.Kotlin => has("""\bfun\s+main\s*\(\s*(?:\w+\s*:\s*Array\s*<\s*String\s*>)?\s*\)\s*(?::\s*Unit\s*)?[={]""")
+      case Language.Scala => has("""@main\b""") || has("""\bdef\s+main\s*\(\s*\w+\s*:\s*Array\s*\[\s*String\s*\]""") || has("""\bobject\s+\w+\s+extends\s+App\b""")
       case Language.Go => has("""(?m)^\s*package\s+main\b""") && has("""\bfunc\s+main\s*\(\s*\)\s*\{""")
       case Language.Cpp => has("""\b(?:int|auto|signed)\s+main\s*\([^)]*\)\s*(?:->\s*int\s*)?\{""")
       case Language.Rust => has("""\bfn\s+main\s*\(\s*\)""")
@@ -46,9 +47,14 @@ object EntryPoint:
         val cls = """\b(?:class|record|enum|interface)\s+(\w+)""".r.findFirstMatchIn(src).map(_.group(1)).getOrElse(n.stripSuffix(".java"))
         List(Seq("javac","-d",".",n),Seq("java","-cp",".",pkg + cls))
       case Language.Kotlin => List(Seq("kotlinc",n,"-include-runtime","-d","program.jar"), Seq("java","-jar","program.jar"))
+      case Language.Scala => List(Seq(ScalaHome.name, "run", n, "--server=false"))
       case Language.Go => List(Seq("go","build","-o",run.head.stripPrefix("./"),n), run)
       case Language.Rust => List(Seq("rustc",n,"-o",run.head.stripPrefix("./")), run)
       case Language.Python => List(Seq(PythonHome.name,"-u",n))
+
+/** Scala CLI is installed as `scala-cli` or, with Scala 3.5 and later, as `scala`. */
+object ScalaHome:
+  def name: String = if PlatformTools.program("scala-cli").nonEmpty || PlatformTools.program("scala").isEmpty then "scala-cli" else "scala"
 
 /** Python of a project lives in its folder `.venv`. */
 object PythonHome:
@@ -66,6 +72,9 @@ object InPlace:
     case Language.Python =>
       val home = Iterator.iterate(path.getParent)(_.getParent).takeWhile(at => at != null && at.startsWith(root)).find(at => Files.isDirectory(at.resolve(".venv"))).getOrElse(root)
       Some(home -> Vector(Vector(PythonHome.of(home), "-u", home.relativize(path).toString)))
+    // A build of sbt knows the whole project. Without it, Scala CLI takes the folder as it is.
+    case Language.Scala if above(path.getParent, root, "build.sbt").nonEmpty => above(path.getParent, root, "build.sbt").map(_ -> Vector(Vector("sbt", "run")))
+    case Language.Scala => above(path.getParent, root, "project.scala").map(_ -> Vector(Vector(ScalaHome.name, "run", ".", "--server=false")))
     case Language.Go => above(path.getParent, root, "go.mod").map(_ => path.getParent -> Vector(Vector("go", "run", ".")))
     case Language.Rust => above(path.getParent, root, "Cargo.toml").filter(_.resolve("src/main.rs") == path).map(_ -> Vector(Vector("cargo", "run")))
     case Language.Swift => above(path.getParent, root, "Package.swift").map(_ -> Vector(Vector("swift", "run")))
