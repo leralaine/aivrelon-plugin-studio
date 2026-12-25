@@ -1,0 +1,5 @@
+.scala-build/
+.bsp/
+release/
+.tools/
+.DS_Store
