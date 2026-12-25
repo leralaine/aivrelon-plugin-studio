@@ -314,7 +314,7 @@ object JetBrainsThemes:
 
 /** Live templates become snippets with fields. */
 object JetBrainsTemplates:
-  private val contexts: Vector[(String, Language)] = Vector("KOTLIN" -> Language.Kotlin, "JAVA" -> Language.Java, "GO" -> Language.Go, "PYTHON" -> Language.Python,
+  private val contexts: Vector[(String, Language)] = Vector("KOTLIN" -> Language.Kotlin, "JAVA" -> Language.Java, "GO" -> Language.Go, "CSHARP" -> Language.CSharp, "PYTHON" -> Language.Python,
     "RUST" -> Language.Rust, "SWIFT" -> Language.Swift, "OC" -> Language.Cpp, "CPP" -> Language.Cpp, "C++" -> Language.Cpp)
   /** JAVA_CODE is Java, JAVA_SCRIPT is not. Languages that aivrelon knows only as text give Text. */
   private[forge] def language(context: String): Option[Language] =

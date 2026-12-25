@@ -151,7 +151,7 @@ final class Answers:
   def stop(): Unit = open.values.forEach(_.completeExceptionally(java.io.IOException("The language program ended")))
 
 /** Speaks the Language Server Protocol, which most languages have a program for. */
-final class LanguageServer(command: Vector[String], root: Path, languageId: Path => String, options: JsonObject = JsonObject(), ready: LanguageServer => Unit = _ => (), environment: Map[String, String] = Map.empty, settings: Map[String, JsonObject] = Map.empty) extends CodeServer:
+final class LanguageServer(command: Vector[String], root: Path, languageId: Path => String, options: JsonObject = JsonObject(), ready: LanguageServer => Unit = _ => (), environment: Map[String, String] = Map.empty, settings: Map[String, JsonElement] = Map.empty) extends CodeServer:
   import CodeServer.*
   private val answers = Answers()
   private val shown = ConcurrentHashMap[Path, Integer]()
@@ -181,7 +181,7 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
       ready(this)
     }.thenApply(_ => ())
 
-  private def uri(path: Path): String = path.toUri.toString.stripSuffix("/")
+  private def uri(path: Path): String = path.toUri.toASCIIString.stripSuffix("/")
   private def path(uri: String): Option[Path] = Try(Path.of(URI.create(uri))).toOption
   private def write(message: JsonObject): Unit =
     message.addProperty("jsonrpc", "2.0")
@@ -201,6 +201,9 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
       // Settings the program asks for. Where it gets none, it keeps its own.
       val result = if method == "workspace/configuration" then json(message.child("params").toVector.flatMap(_.items("items")).map(item => item.objects.headOption.flatMap(_.word("section")).flatMap(settings.get).orNull)) else json(null)
       write(obj("id" -> message.get("id"), "result" -> result))
+      // Some programs tell later that they can be asked, and give every kind of answer a name.
+      if method == "client/registerCapability" then message.child("params").toVector.flatMap(_.items("registrations")).flatMap(_.objects).filter(_.word("method").contains("textDocument/diagnostic")).foreach(item =>
+        diagnosing.put(item.word("id").getOrElse(""), item.child("registerOptions").flatMap(_.word("identifier")).getOrElse("")))
       if method == "workspace/diagnostic/refresh" then changed()
     case (Some("textDocument/publishDiagnostics"), _) => message.child("params").foreach { params =>
       params.word("uri").flatMap(path).foreach(file => pushed.put(file, params.items("diagnostics").flatMap(_.objects)))
@@ -271,10 +274,17 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
     "code" -> problem.code.toIntOption.filter(_ => problem.source == "ts").getOrElse(problem.code))
   private def problem(item: JsonObject): Option[ServerProblem] = item.child("range").flatMap(range).map((from, until) =>
     ServerProblem(from, until, item.word("message").getOrElse(""), item.word("code").getOrElse(""), item.count("severity").getOrElse(1), item.word("source").getOrElse("")))
-  /** Newer programs are asked, older ones tell by themselves. */
-  @volatile var asks = false
+  private val diagnosing = ConcurrentHashMap[String, String]()
   def problems(file: Path): CompletableFuture[Vector[ServerProblem]] = started.thenCompose { _ =>
-    if asks || abilities.has("diagnosticProvider") then request("textDocument/diagnostic", obj("textDocument" -> document(file))).thenApply(message => result(message).objects.flatMap(_.items("items")).flatMap(_.objects).flatMap(problem))
+    // Newer programs are asked, older ones tell by themselves.
+    if abilities.has("diagnosticProvider") || !diagnosing.isEmpty then
+      val names = diagnosing.values.asScala.toVector.distinct match { case Vector() => Vector(""); case some => some }
+      val parts = names.map { name =>
+        val question = obj("textDocument" -> document(file))
+        if name.nonEmpty then question.addProperty("identifier", name)
+        quiet(request("textDocument/diagnostic", question).thenApply(message => result(message).objects.flatMap(_.items("items")).flatMap(_.objects).flatMap(problem)), Vector.empty)
+      }
+      CompletableFuture.allOf(parts*).thenApply(_ => parts.flatMap(_.join()).distinct)
     else CompletableFuture.completedFuture(pushed.getOrDefault(file, Vector.empty).flatMap(problem))
   }.exceptionally(_ => Vector.empty)
   private def actions(file: Path, from: Spot, until: Spot, context: JsonObject): CompletableFuture[Vector[ServerFix]] =

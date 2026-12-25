@@ -23,7 +23,7 @@ object CompletionEngine:
     snippet("clog", "console.log($value$);", "Print a value", "value" -> "value"),
     snippet("import", "import { $name$ } from \"$module$\";", "Import", "name" -> "name", "module" -> "./module"),
     snippet("fetch", "const response = await fetch(\"$address$\");\nconst $data$ = await response.json();", "Load JSON", "address" -> "/api", "data" -> "data"))
-  private val own = Set(Language.JavaScript, Language.TypeScript, Language.Html, Language.Css, Language.Json)
+  private val own = Set(Language.JavaScript, Language.TypeScript, Language.Html, Language.Css, Language.Json, Language.CSharp)
   private val byLanguage: Map[Language, Vector[Completion]] = Map(
     Language.Swift -> Vector(
       Completion("func", "func name() -> Void {\n    \n}", "Swift function"),
@@ -61,6 +61,24 @@ object CompletionEngine:
       Completion("impl", "impl Type {\n    \n}", "Implementation block"),
       Completion("println!", "println!(\"{}\");", "Standard output")
     ),
+    Language.CSharp -> Vector(
+      snippet("class", "public class $Name$\n{\n    $END$\n}", "Class", "Name" -> "Name"),
+      snippet("record", "public record $Name$($Type$ $Value$);", "Record", "Name" -> "Name", "Type" -> "string", "Value" -> "Value"),
+      snippet("interface", "public interface I$Name$\n{\n    $END$\n}", "Interface", "Name" -> "Name"),
+      snippet("enum", "public enum $Name$\n{\n    $END$\n}", "Enum", "Name" -> "Name"),
+      snippet("prop", "public $type$ $Name$ { get; set; }", "Property", "type" -> "string", "Name" -> "Name"),
+      snippet("ctor", "public $Name$($input$)\n{\n    $END$\n}", "Constructor", "Name" -> "Name", "input" -> ""),
+      snippet("method", "public $void$ $Name$($input$)\n{\n    $END$\n}", "Method", "void" -> "void", "Name" -> "Name", "input" -> ""),
+      snippet("main", "public static void Main(string[] args)\n{\n    $END$\n}", "Entry point"),
+      snippet("cw", "Console.WriteLine($value$);", "Print a value", "value" -> "value"),
+      snippet("if", "if ($condition$)\n{\n    $END$\n}", "Conditional block", "condition" -> "condition"),
+      snippet("for", "for (var $i$ = 0; $i$ < $count$; $i$++)\n{\n    $END$\n}", "Loop with a counter", "i" -> "i", "count" -> "count"),
+      snippet("foreach", "foreach (var $item$ in $items$)\n{\n    $END$\n}", "Every item of a list", "item" -> "item", "items" -> "items"),
+      snippet("try", "try\n{\n    $END$\n}\ncatch (Exception error)\n{\n    Console.Error.WriteLine(error);\n}", "Catch an error"),
+      snippet("using", "using var $file$ = $open$;", "Closes at the end of the block", "file" -> "file", "open" -> "File.OpenRead(path)"),
+      snippet("switch", "$value$ switch\n{\n    $case$ => $result$,\n    _ => $other$\n}", "Switch expression", "value" -> "value", "case" -> "1", "result" -> "\"one\"", "other" -> "\"other\""),
+      snippet("fact", "[Fact]\npublic void $Works$()\n{\n    Assert.Equal($expected$, $actual$);\n}", "xUnit test", "Works" -> "Works", "expected" -> "expected", "actual" -> "actual"),
+      snippet("mapget", "app.MapGet(\"$path$\", () => $result$);", "Answer to GET", "path" -> "/users", "result" -> "Results.Ok()")),
     Language.JavaScript -> script,
     Language.TypeScript -> (script ++ Vector(
       snippet("interface", "interface $Name$ {\n    $END$\n}", "TypeScript interface", "Name" -> "Name"),

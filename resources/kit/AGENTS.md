@@ -232,7 +232,7 @@ A piece of code inserted by typing the start of its name and pressing Ctrl+Space
 | Field | Value | Required | Meaning |
 |---|---|---|---|
 | `name` | text up to 60 | yes | The name to type. Use letters and digits only. |
-| `languages` | list of `Swift`, `C++`, `Java`, `Kotlin`, `Go`, `Rust`, `Python`, `JavaScript`, `TypeScript`, `HTML`, `CSS`, `JSON`, `Text` |  | Languages where it is offered. Without it, all. |
+| `languages` | list of `Swift`, `C++`, `Java`, `Kotlin`, `Go`, `Rust`, `Python`, `C#`, `JavaScript`, `TypeScript`, `HTML`, `CSS`, `JSON`, `Text` |  | Languages where it is offered. Without it, all. |
 | `text` | text up to 20000 | yes | The code. Placeholders do not work here. With fields, $NAME$ marks the place of a field and $END$ the last place of the cursor. |
 | `fields` | list, up to 30 |  | Places to fill in. Tab goes to the next one, the same name is filled in everywhere at once. |
 | `description` | text up to 300 |  | Shown in the list beside the name. |

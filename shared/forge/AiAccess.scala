@@ -66,7 +66,8 @@ object PlatformTools:
   val search = (Option(System.getenv("PATH")).getOrElse("").split(java.io.File.pathSeparator).toVector ++
     (if windows then Vector.empty else Vector("/opt/homebrew/bin","/usr/local/bin","/usr/bin","/bin",
       sys.props("user.home") + "/.cargo/bin",sys.props("user.home") + "/.sdkman/candidates/kotlin/current/bin",
-      "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin"))).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
+      "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin","/usr/local/share/dotnet","/usr/share/dotnet",sys.props("user.home") + "/.dotnet")) ++
+    Vector(sys.props("user.home") + java.io.File.separator + ".dotnet" + java.io.File.separator + "tools")).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
   /** A tool that a service starts. In Windows npm and its relatives are .cmd files beside a script for other systems. */
   def program(name: String): Option[String] =
     if name.contains("/") || Path.of(name).isAbsolute then Some(name).filter(path => Files.isRegularFile(Path.of(path)))
@@ -97,7 +98,8 @@ object Proposals:
       "Cargo.toml" -> Vector("cargo","test"),"go.mod" -> Vector("go","test","./..."),
       "pyproject.toml" -> Vector("python3","-m","pytest"),"pytest.ini" -> Vector("python3","-m","pytest"),
       "Package.swift" -> Vector("swift","test"))
-    (common ++ tests.collect { case (file,args) if Files.isRegularFile(root.resolve(file)) => args })
+    val solution = Option(root.toFile.list()).exists(_.exists(name => Set("sln","slnx","csproj")(name.split('.').last)))
+    (common ++ (if solution then Vector(Vector("dotnet","build"),Vector("dotnet","test")) else Vector.empty) ++ tests.collect { case (file,args) if Files.isRegularFile(root.resolve(file)) => args })
       .distinct.flatMap(args => PlatformTools.locate(args.head).map(path => AiTask(args,path)))
 
   def instructions(mode: AccessMode, tasks: Vector[AiTask], canEdit: Boolean): String =
