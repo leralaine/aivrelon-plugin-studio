@@ -3,6 +3,7 @@ on:
   push:
     branches: [main, "aivrelon-*"]
     tags: ["v*"]
+concurrency: { group: "linux-${{ github.ref }}", cancel-in-progress: true }
 permissions:
   contents: write
 jobs:
@@ -27,14 +28,15 @@ jobs:
           useradd -m builder && chown -R builder .
           runuser -u builder -- env HOME=/home/builder PATH="$PATH" JAVA_HOME="$JAVA_HOME" STUDIO_VERSION="${STUDIO_VERSION:-1.0.0}" ./build-linux.sh
       - name: Install and start
+        timeout-minutes: 5
         run: |
           desktop-file-validate packaging/aivrelon-plugin-studio.desktop
           pacman -U --noconfirm release/*.pkg.tar.zst
           cat > /tmp/start.sh <<'S'
-          aivrelon-plugin-studio > /tmp/start.log 2>&1 & app=$!
+          setsid aivrelon-plugin-studio > /tmp/start.log 2>&1 & app=$!
           for wait in $(seq 80); do
             sleep 0.5
-            xdotool search --name 'Plugin Studio' >/dev/null 2>&1 && { echo "Window after $((wait / 2)) s"; pkill -f /opt/aivrelon-plugin-studio; wait $app; exit 0; }
+            xdotool search --name 'Plugin Studio' >/dev/null 2>&1 && { echo "Window after $((wait / 2)) s"; kill -- -$app; wait $app; exit 0; }
           done
           cat /tmp/start.log; exit 1
           S
