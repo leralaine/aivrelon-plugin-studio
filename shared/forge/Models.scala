@@ -46,6 +46,8 @@ final class IdeState:
   val fontSize = SimpleStringProperty("13")
   val glass = javafx.beans.property.SimpleIntegerProperty(75)
   val strength = javafx.beans.property.SimpleIntegerProperty(100)
+  /** Of the current theme; every theme keeps its own. */
+  val darkness = javafx.beans.property.SimpleIntegerProperty(60)
   val iconVivid = javafx.beans.property.SimpleIntegerProperty(100)
   val iconDepth = javafx.beans.property.SimpleIntegerProperty(0)
   val iconMatchesTheme = SimpleBooleanProperty(true)

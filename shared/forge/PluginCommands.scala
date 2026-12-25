@@ -81,7 +81,7 @@ object PluginCall:
 
 object PluginShortcut:
   /** Keys of aivrelon itself and of ordinary text editing. */
-  private val taken = (Vector("K", "O", "S", "C", "V", "X", "Z", "A", "Y", "Q", "W", "H", "M", "Shift+Z").map("Shortcut+" + _) :+ "Ctrl+Space")
+  private val taken = (AppMenu.keys ++ Vector("Shortcut+Y", "Shortcut+Q", "Shortcut+H", "Ctrl+Space"))
     .map(keys => normal(KeyCombination.valueOf(keys))).toSet
 
   /** The same keys give the same value, however they were written. */
