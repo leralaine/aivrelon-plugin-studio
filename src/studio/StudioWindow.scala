@@ -55,8 +55,11 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   private val chatScroll = ScrollPane(chat)
   private val ask = TextArea()
   private val idea = TextArea()
-  private val providers = FXCollections.observableArrayList[CliKind]()
-  private val provider = javafx.beans.property.SimpleObjectProperty[CliKind]()
+  private val providers = FXCollections.observableArrayList[Ai]()
+  private val provider = javafx.beans.property.SimpleObjectProperty[Ai](Ai.programs.head)
+  /** Programs that are not on this computer. */
+  private var missing = Set.empty[Ai]
+  private val secrets = Secrets.system(prefs)
   private val busy = javafx.beans.property.SimpleBooleanProperty(false)
   private val checking = javafx.beans.property.SimpleBooleanProperty(false)
   private val clock = Timeline(KeyFrame(Duration.seconds(1), _ => watch()))
@@ -136,22 +139,51 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     box.getStyleClass.addAll("studio-side", "glass-panel")
     box
 
-  private def providerBox(): ComboBox[CliKind] =
-    val box = ComboBox[CliKind](providers)
-    box.setConverter(new javafx.util.StringConverter[CliKind]:
-      override def toString(kind: CliKind): String = if kind == null then "No AI found" else kind.displayName
-      override def fromString(text: String): CliKind = null)
+  private val aiDialog = AiDialog(ui, stage, secrets, () => Ai.load(prefs), (servers, chosen) =>
+    Ai.save(prefs, servers)
+    val next = chosen.getOrElse(provider.get)
+    fillProviders(next.title))
+
+  private def providerBox(): HBox =
+    val box = ComboBox[Ai](providers)
+    def cell(short: Boolean) = new ListCell[Ai]:
+      override protected def updateItem(item: Ai, empty: Boolean): Unit =
+        super.updateItem(item, empty)
+        setText(if empty || item == null then null else if missing(item) && !short then item.title + "  · not installed" else item.title)
+    box.setCellFactory(_ => cell(short = false))
+    box.setButtonCell(cell(short = true))
     box.valueProperty().bindBidirectional(provider)
     box.disableProperty().bind(busy)
     box.setAccessibleText("AI")
-    box
+    val own = iconButton("Add your own AI", "plus")(aiDialog.open(Option(provider.get).collect { case server: Ai.Server => server }))
+    own.disableProperty().bind(busy)
+    val both = row(box, own)
+    both.setSpacing(4)
+    both
 
-  private def findProviders(): Unit = InBackground(Assistant.available)(_.foreach { found =>
-    providers.setAll(found*)
-    provider.set(found.find(_.displayName == prefs.get("provider", "")).orElse(found.headOption).orNull)
-    provider.addListener((_, _, chosen) => if chosen != null then prefs.put("provider", chosen.displayName))
-    if found.isEmpty then say("No AI found. Install Codex, Kimi or Claude Code to create plugins from words.")
-  })
+  private def fillProviders(name: String): Unit =
+    val all = Ai.programs ++ Ai.load(prefs)
+    val next = all.find(_.title == name).getOrElse(all.head)
+    if providers.asScala.toVector != all then providers.setAll(all*)
+    provider.set(next)
+
+  /** All three programs are always there, so nobody has to guess what Studio can work with. */
+  private def findProviders(): Unit =
+    provider.addListener((_, before, chosen) =>
+      if chosen != null && chosen != before then
+        prefs.put("provider", chosen.title)
+        chosen match
+          case Ai.Program(kind) if missing(chosen) => say(Ai.install(kind))
+          case _ => say(s"${chosen.title} answers from now on"))
+    val saved = prefs.get("provider", "")
+    fillProviders(saved)
+    InBackground(Ai.programs.filterNot(Ai.installed).toSet)(_.foreach { absent =>
+      missing = absent.toSet[Ai]
+      providers.setAll((Ai.programs ++ Ai.load(prefs))*)
+      // Without a choice of the person the first program that is here answers.
+      fillProviders(if saved.nonEmpty then saved else Ai.programs.find(program => !absent(program)).fold("")(_.title))
+      if saved.isEmpty && absent.size == Ai.programs.size then say("Install Codex, Kimi or Claude Code, or add your own AI with +, to create plugins from words.")
+    })
 
   // Start page
 
@@ -247,7 +279,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       case Some(reason) => content.getChildren.add(label(reason, "wrap"))
       case None =>
         val size = source.sources.map(_._2.length).sum
-        content.getChildren.add(label(s"${source.sources.size} files, ${(size / 1000).max(1)} thousand characters, will go to ${kind.get.displayName}:", "wrap"))
+        content.getChildren.add(label(s"${source.sources.size} files, ${(size / 1000).max(1)} thousand characters, will go to ${kind.get.place}:", "wrap"))
         val names = ListView[String](FXCollections.observableArrayList(source.sources.map(_._1)*))
         names.setAccessibleText("Files for the AI")
         names.setPrefHeight(110)
@@ -263,7 +295,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     val scroll = ScrollPane(content)
     scroll.setFitToWidth(true)
     scroll.setPrefViewportHeight(400)
-    val rewrite = ButtonType("Port with " + kind.fold("AI")(_.displayName), ButtonBar.ButtonData.OK_DONE)
+    val rewrite = ButtonType("Port with " + kind.fold("AI")(_.title), ButtonBar.ButtonData.OK_DONE)
     val plain = ButtonType(if refusal.isEmpty then "Without AI" else "Create", if refusal.isEmpty then ButtonBar.ButtonData.OTHER else ButtonBar.ButtonData.OK_DONE)
     val buttons = Vector(if refusal.isEmpty || source.report.manifest.nonEmpty then ButtonType.CANCEL else ButtonType.CLOSE) ++
       Option.when(source.report.manifest.nonEmpty)(plain) ++ Option.when(refusal.isEmpty)(rewrite)
@@ -325,7 +357,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     stop.managedProperty().bind(busy)
     val note = label("", "muted small wrap")
     note.textProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() =>
-      if provider.get == null then "No AI found." else s"Your request and the files of this plugin go to ${provider.get.displayName}.", provider))
+      if provider.get == null then "" else s"Your request and the files of this plugin go to ${provider.get.place}.", provider))
     undoButton.visibleProperty().set(false)
     undoButton.managedProperty().bind(undoButton.visibleProperty())
     val right = VBox(8, paneHeader("AI", providerBox()), chatScroll, undoButton, ask, row(go, stop), note)
@@ -542,19 +574,19 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       if target.nonEmpty then bubble("YOU", text, "user")
       val prompt = Assistant.prompt(text.trim, target, if target.isEmpty then Vector.empty else earlier, report.filter(r => target.nonEmpty && !r.ok).map(_.toString), port)
       busy.set(true)
-      say(kind.displayName + " is working. This can take a few minutes.")
-      Assistant.ask(kind, prompt) match
+      say(kind.title + " is working. This can take a few minutes.")
+      Ai.ask(kind, prompt, secrets) match
         case Left(reason) => answered(Left(reason), text, target, kind, port)
         case Right(started) =>
           request = Some(started)
           started.result.whenComplete((result, error) => Platform.runLater(() => answered(
-            if error != null then Left(InBackground.message(error))
+            if error != null then Left(Ai.refusal(kind, InBackground.message(error)))
             else if result.cancelled then Left("Stopped.")
-            else if result.timedOut then Left(kind.displayName + " did not finish in ten minutes.")
-            else if result.exitCode != 0 || result.stdout.trim.isEmpty then Left(StudioWindow.refusal(kind, result.combinedOutput))
+            else if result.timedOut then Left(kind.title + " did not finish in ten minutes.")
+            else if result.exitCode != 0 || result.stdout.trim.isEmpty then Left(Ai.refusal(kind, result.combinedOutput))
             else Assistant.parse(result.stdout, target).flatMap(answer => port.fold(Right(answer))(Porting.merge(answer, _))), text, target, kind, port)))
 
-  private def answered(outcome: Either[String, Answer], text: String, target: Option[Workspace], kind: CliKind, port: Option[PortSource]): Unit =
+  private def answered(outcome: Either[String, Answer], text: String, target: Option[Workspace], kind: Ai, port: Option[PortSource]): Unit =
     busy.set(false)
     request = None
     if target == project then
@@ -563,10 +595,10 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
           say(reason.linesIterator.nextOption().getOrElse(""))
           if target.isEmpty then (if reason != "Stopped." then fail(if port.isEmpty then "There is no plugin yet" else "Nothing was ported", reason)) else bubble("STUDIO", reason, "error")
         case Right(answer) =>
-          say(kind.displayName + " answered")
+          say(kind.title + " answered")
           if target.nonEmpty then
             earlier :+= text
-            bubble(kind.displayName.toUpperCase, if answer.text.isEmpty then "Done." else answer.text, "assistant")
+            bubble(kind.title.toUpperCase, if answer.text.isEmpty then "Done." else answer.text, "assistant")
           if answer.changes.nonEmpty then
             if review(answer) then apply(answer, text, target, kind, port)
             else if target.nonEmpty then bubble("STUDIO", "The changes were not saved.", "system")
@@ -596,7 +628,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     val dialog = ui.dialog("AI", "Save these changes?", content, 800, stage, ButtonType.CANCEL, ok)
     dialog.showAndWait().orElse(ButtonType.CANCEL) == ok
 
-  private def apply(answer: Answer, text: String, target: Option[Workspace], kind: CliKind, port: Option[PortSource]): Unit =
+  private def apply(answer: Answer, text: String, target: Option[Workspace], kind: Ai, port: Option[PortSource]): Unit =
     val done = target match
       case Some(open) =>
         // The files may have changed while the question was open.
@@ -617,7 +649,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
         if target.isEmpty then
           openPlugin(open)
           bubble("YOU", text, "user")
-          bubble(kind.displayName.toUpperCase, answer.text, "assistant")
+          bubble(kind.title.toUpperCase, answer.text, "assistant")
           earlier = Vector(text)
           if port.isEmpty then idea.clear()
         else
@@ -656,12 +688,6 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
         showReport(None)
 
 object StudioWindow:
-  /** Most refusals mean that the AI program wants its user to sign in again, and only the user can do that. */
-  def refusal(kind: CliKind, output: String): String =
-    val signIn = "(?i)\\b(401|unauthori[sz]ed|authenticat\\w*|log ?in|sign ?in)\\b".r.findFirstIn(output).nonEmpty
-    s"${kind.displayName} could not answer." +
-      (if signIn then s" It asks you to sign in: open a terminal, run ${kind.executableName} and follow its steps. Then try again here." else "") + "\n\n" + output.take(1500)
-
   /** The look of aivrelon plus a few rules of Studio. Windows has no Menlo. */
   def styles: Vector[String] = Vector("/styles.css", "/studio.css").map { name =>
     val css = String(getClass.getResourceAsStream(name).readAllBytes(), "UTF-8")

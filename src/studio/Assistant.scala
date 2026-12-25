@@ -1,8 +1,6 @@
 package studio
 
 import forge.*
-import scala.concurrent.duration.*
-import scala.util.Try
 
 /** A file that the AI wants to write (`after`) or delete. */
 case class FileChange(name: String, before: Option[String], after: Option[String]):
@@ -82,15 +80,6 @@ object Assistant:
   private def unfenced(text: String): String =
     val lines = text.stripSuffix("\n").split("\n", -1).toVector
     if lines.size >= 2 && lines.head.startsWith("```") && lines.last.trim == "```" then lines.slice(1, lines.size - 1).mkString("", "\n", "\n") else text
-
-  def available: Vector[CliKind] = CliKind.values.toVector.filter(kind => CliLocator.locate(kind, refresh = true).nonEmpty)
-
-  /** Writing a plugin takes longer than a chat answer. */
-  def ask(kind: CliKind, text: String): Either[String, AiRequest] =
-    CliLocator.locate(kind, refresh = true).toRight(kind.displayName + " was not found on this computer.").flatMap { program =>
-      // A program opened from the Dock does not get the paths of the terminal.
-      Try(CliRunner.prompt(kind, program, text, 10.minutes, Map("PATH" -> PlatformTools.search.mkString(java.io.File.pathSeparator)))).toEither.left.map(InBackground.message)
-    }
 
 /** Lines that changed, with a little of what surrounds them. */
 object Difference:

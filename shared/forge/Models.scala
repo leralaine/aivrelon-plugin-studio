@@ -29,6 +29,11 @@ case class SourceFile(val name: String, val language: Language, val initialCode:
 case class DbRow(val id: String, val name: String, val status: String, val value: String)
 case class Container(val name: String, val image: String, val port: String, var running: Boolean)
 
+/** From how many imports of one package a star is written. */
+case class StarLimits(classes: Int = StarLimits.usual, statics: Int = StarLimits.usual)
+object StarLimits:
+  val usual = 100
+
 final class IdeState:
   val languages: mutable.LinkedHashMap[Language, SimpleBooleanProperty] =
     mutable.LinkedHashMap.from(Language.values.map(l => l -> new SimpleBooleanProperty(true)))
@@ -51,6 +56,11 @@ final class IdeState:
   val iconVivid = javafx.beans.property.SimpleIntegerProperty(100)
   val iconDepth = javafx.beans.property.SimpleIntegerProperty(0)
   val iconMatchesTheme = SimpleBooleanProperty(true)
+  val autoImports = SimpleBooleanProperty(true)
+  val foldImports = SimpleBooleanProperty(true)
+  /** From how many imports of one package a star is written. */
+  val starClasses = javafx.beans.property.SimpleIntegerProperty(StarLimits.usual)
+  val starStatics = javafx.beans.property.SimpleIntegerProperty(StarLimits.usual)
   val status = SimpleStringProperty("Ready")
 
   def mode: PerformanceMode =

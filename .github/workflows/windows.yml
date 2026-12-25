@@ -24,6 +24,8 @@ jobs:
           if ($env:WIX) { Join-Path $env:WIX bin | Out-File -Append $env:GITHUB_PATH }
       - name: Test and build
         shell: cmd
+        # The key store of Windows is tried too. This computer is thrown away afterwards.
+        env: { AIVRELON_REAL_KEYS: 1 }
         run: |
           if "%GITHUB_REF_TYPE%"=="tag" set STUDIO_VERSION=%GITHUB_REF_NAME:~1%
           call build.cmd

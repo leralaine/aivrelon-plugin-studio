@@ -1,0 +1,146 @@
+package studio
+
+import forge.*
+import com.google.gson.{JsonArray, JsonObject, JsonParser}
+import java.util.concurrent.TimeUnit
+import java.util.prefs.Preferences
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+import scala.util.{Try, Using}
+
+/** Who answers in Studio: one of three programs, or a server that the person added. */
+sealed trait Ai:
+  def title: String
+  /** Where the text goes, for the line under the request. */
+  def place: String
+
+object Ai:
+  final case class Program(kind: CliKind) extends Ai:
+    def title: String = kind.displayName
+    def place: String = title
+  final case class Server(name: String, base: String, model: String) extends Ai:
+    def title: String = name
+    def host: String = Try(java.net.URI.create(base).getHost).toOption.filter(_ != null).getOrElse(base)
+    def place: String = if Set("localhost", "127.0.0.1", "[::1]")(host) then s"$name on this computer" else s"$name ($host)"
+
+  /** Addresses of well-known servers, so that nobody has to look for them. */
+  val known: Vector[(String, String)] = Vector(
+    "Ollama" -> "http://127.0.0.1:11434/v1",
+    "LM Studio" -> "http://127.0.0.1:1234/v1",
+    "llama.cpp" -> "http://127.0.0.1:8080/v1",
+    "OpenAI" -> "https://api.openai.com/v1",
+    "Anthropic" -> "https://api.anthropic.com/v1",
+    "Google Gemini" -> "https://generativelanguage.googleapis.com/v1beta/openai",
+    "DeepSeek" -> "https://api.deepseek.com/v1",
+    "Mistral" -> "https://api.mistral.ai/v1",
+    "OpenRouter" -> "https://openrouter.ai/api/v1")
+
+  val programs: Vector[Program] = CliKind.values.toVector.map(Program(_))
+  def installed(ai: Ai): Boolean = ai match
+    case Program(kind) => CliLocator.locate(kind, refresh = true).nonEmpty
+    case _ => true
+  /** How to get a program that is not here. */
+  def install(kind: CliKind): String = kind match
+    case CliKind.ChatGPT => "ChatGPT answers through Codex. Install the ChatGPT app or Codex from openai.com/codex, open it and sign in. Then come back and try again."
+    case CliKind.Kimi => "Install Kimi Code from kimi.com/code, open a terminal, run kimi and sign in. Then come back and try again."
+    case CliKind.Claude => "Install Claude Code from claude.com/claude-code, open a terminal, run claude and sign in. Then come back and try again."
+
+  def checked(name: String, base: String, model: String, others: Vector[Server]): Either[String, Server] =
+    val made = Server(name.trim, base.trim.stripSuffix("/"), model.trim)
+    if made.name.isEmpty || made.name.length > 48 then Left("Give it a name.")
+    else if (programs.map(_.title) ++ others.map(_.name)).exists(_.equalsIgnoreCase(made.name)) then Left(s"There is already an AI called ${made.name}.")
+    else Try(LocalAI.remoteUrl(made.base, "models")).toEither.left.map(error => if error.isInstanceOf[IllegalArgumentException] && error.getMessage.contains("Use") then error.getMessage.stripPrefix("requirement failed: ") else "This is not an address of a server.")
+      .flatMap(_ => if made.model.isEmpty || made.model.length > 512 then Left("Choose a model.") else Right(made))
+
+  def load(prefs: Preferences): Vector[Server] =
+    Try(JsonParser.parseString(prefs.get("servers", "[]")).getAsJsonArray.asScala.map(_.getAsJsonObject).map { item =>
+      Server(item.get("name").getAsString, item.get("base").getAsString, item.get("model").getAsString)
+    }.toVector).getOrElse(Vector.empty)
+  /** Only names and addresses. The keys are in `Secrets`. */
+  def save(prefs: Preferences, servers: Vector[Server]): Unit =
+    val all = JsonArray()
+    servers.foreach { server =>
+      val item = JsonObject()
+      item.addProperty("name", server.name)
+      item.addProperty("base", server.base)
+      item.addProperty("model", server.model)
+      all.add(item)
+    }
+    prefs.put("servers", all.toString)
+
+  /** Writing a plugin takes longer than a chat answer. */
+  val patience: FiniteDuration = 10.minutes
+  def ask(ai: Ai, text: String, secrets: Secrets): Either[String, AiRequest] = ai match
+    case Program(kind) =>
+      CliLocator.locate(kind, refresh = true).toRight(s"${kind.displayName} was not found on this computer.\n\n${install(kind)}").flatMap { program =>
+        // A program opened from the Dock does not get the paths of the terminal.
+        Try(CliRunner.prompt(kind, program, text, patience, Map("PATH" -> PlatformTools.search.mkString(java.io.File.pathSeparator)))).toEither.left.map(InBackground.message)
+      }
+    case Server(_, base, model) => Right(LocalAI.remotePrompt(base, model, text, () => secrets.read(base), patience.toMillis.toInt))
+
+  /** Most refusals mean that the AI wants its user to sign in again, and only the user can do that. */
+  def refusal(ai: Ai, output: String): String = ai match
+    case Program(kind) =>
+      val signIn = "(?i)\\b(401|unauthori[sz]ed|authenticat\\w*|log ?in|sign ?in)\\b".r.findFirstIn(output).nonEmpty
+      s"${kind.displayName} could not answer." +
+        (if signIn then s" It asks you to sign in: open a terminal, run ${kind.executableName} and follow its steps. Then try again here." else "") + "\n\n" + output.take(1500)
+    case Server(name, _, _) => s"$name could not answer.\n\n" + output.take(1500)
+
+/** Keys of servers. They live in the protected store of the system, or in memory until Studio closes when there is none. */
+trait Secrets:
+  def read(address: String): Option[String]
+  /** False when the key will be forgotten with the window. */
+  def write(address: String, key: String): Boolean
+  def forget(address: String): Unit
+
+object Secrets:
+  def valid(key: String): Boolean = key.nonEmpty && key.length <= 4096 && key.forall(char => char > ' ' && char < 127 && char != '"' && char != '\\' && char != '\'')
+
+  /** Runs a tool of the system. The key goes through standard input: arguments are visible to other programs. */
+  private def run(input: String, command: String*): Option[String] = Try {
+    val process = ProcessBuilder(command*).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    Using.resource(process.getOutputStream)(_.write(input.getBytes("UTF-8")))
+    val answer = java.util.concurrent.CompletableFuture.supplyAsync(() => String(process.getInputStream.readAllBytes(), "UTF-8"))
+    if !process.waitFor(20, TimeUnit.SECONDS) then
+      process.destroyForcibly()
+      None
+    else Option.when(process.exitValue == 0)(answer.get(5, TimeUnit.SECONDS).trim)
+  }.toOption.flatten
+
+  private val service = "aivrelon Plugin Studio"
+  private def safe(address: String): String = address.filter(char => char.isLetterOrDigit || ":/.-_[]".contains(char))
+
+  def system(prefs: Preferences): Secrets =
+    val store: Secrets =
+      if PlatformTools.mac then new Secrets:
+        def read(address: String) = run("", "/usr/bin/security", "find-generic-password", "-s", service, "-a", safe(address), "-w").filter(_.nonEmpty)
+        def write(address: String, key: String) =
+          run(s"add-generic-password -U -s \"$service\" -a \"${safe(address)}\" -w \"$key\"\n", "/usr/bin/security", "-i").nonEmpty && read(address).contains(key)
+        def forget(address: String) = run("", "/usr/bin/security", "delete-generic-password", "-s", service, "-a", safe(address))
+      else if PlatformTools.windows then new Secrets:
+        // Windows encrypts the text so that only this user can read it.
+        private def shell(input: String, script: String) = run(input + "\n", "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+        private def place(address: String) = "key." + java.util.UUID.nameUUIDFromBytes(address.getBytes("UTF-8"))
+        def read(address: String) = Option(prefs.get(place(address), null)).flatMap(stored => shell(stored,
+          "$s = [Console]::In.ReadLine() | ConvertTo-SecureString; [Runtime.InteropServices.Marshal]::PtrToStringUni([Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($s))")).filter(_.nonEmpty)
+        def write(address: String, key: String) =
+          shell(key, "[Console]::In.ReadLine() | ConvertTo-SecureString -AsPlainText -Force | ConvertFrom-SecureString").filter(text => text.nonEmpty && text.length <= Preferences.MAX_VALUE_LENGTH).foreach(prefs.put(place(address), _))
+          read(address).contains(key)
+        def forget(address: String) = prefs.remove(place(address))
+      else new Secrets:
+        def read(address: String) = run("", "secret-tool", "lookup", "service", service, "address", safe(address)).filter(_.nonEmpty)
+        def write(address: String, key: String) = run(key, "secret-tool", "store", "--label", service, "service", service, "address", safe(address)).nonEmpty && read(address).contains(key)
+        def forget(address: String) = run("", "secret-tool", "clear", "service", service, "address", safe(address))
+    WithMemory(store)
+
+  /** Remembers what the store refused, until Studio closes. */
+  private final class WithMemory(store: Secrets) extends Secrets:
+    private val kept = java.util.concurrent.ConcurrentHashMap[String, String]()
+    def read(address: String): Option[String] = Option(kept.get(address)).orElse(store.read(address))
+    def write(address: String, key: String): Boolean =
+      val saved = store.write(address, key)
+      if saved then kept.remove(address) else kept.put(address, key)
+      saved
+    def forget(address: String): Unit =
+      kept.remove(address)
+      store.forget(address)
