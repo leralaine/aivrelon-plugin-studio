@@ -1,5 +1,9 @@
 examples/everyday-kit/plugin.json
 examples/explain-simply/plugin.json
+examples/focus-mode/plugin.json
+examples/focus-mode/src/example/FocusMode.java
+examples/markdown-view/plugin.json
+examples/markdown-view/src/example/MarkdownView.java
 examples/tidy-text/main.js
 examples/tidy-text/plugin.json
 examples/todo-list/main.py

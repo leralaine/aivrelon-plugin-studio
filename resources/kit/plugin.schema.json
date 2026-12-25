@@ -314,13 +314,13 @@
       "type": "string",
       "maxLength": 4000,
       "pattern": "\\S",
-      "description": "Full access. Does not run yet."
+      "description": "Full access: the jar with the plugin. With Java files in \"src\" aivrelon builds it by itself."
     },
     "class": {
       "type": "string",
       "maxLength": 4000,
       "pattern": "\\S",
-      "description": "Full access: the class to start. Does not run yet."
+      "description": "Full access: the class that implements aivrelon.plugin.Plugin, for example \"example.MyPlugin\"."
     }
   },
   "dependencies": {
@@ -372,8 +372,17 @@
   ],
   "if": {
     "not": {
-      "required": [
-        "main"
+      "anyOf": [
+        {
+          "required": [
+            "main"
+          ]
+        },
+        {
+          "required": [
+            "jar"
+          ]
+        }
       ]
     }
   },

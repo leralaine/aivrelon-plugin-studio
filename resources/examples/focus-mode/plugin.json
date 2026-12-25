@@ -1,0 +1,12 @@
+{
+  "id": "focus-mode",
+  "name": "Focus mode",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Hides everything except the code and makes the code larger. The same command brings everything back.",
+  "jar": "plugin.jar",
+  "class": "example.FocusMode",
+  "commands": [
+    { "id": "toggle", "title": "Focus mode", "show": ["search"], "shortcut": "Shortcut+Shift+F" }
+  ]
+}

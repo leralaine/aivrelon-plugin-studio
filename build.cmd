@@ -11,7 +11,7 @@ if not defined STUDIO_VERSION set STUDIO_VERSION=1.0.0
 if not exist release\input mkdir release\input
 call scala-cli --power package . --assembly --jvm system --server=false %FX% -o release\input\studio.jar --force || exit /b 1
 if exist release\PluginStudio (echo Move or delete release\PluginStudio, then build again & exit /b 1)
-"%JAVA_HOME%\bin\jpackage.exe" --type app-image --name PluginStudio --app-version %STUDIO_VERSION% --icon native\icon.ico --dest release --input release\input --main-jar studio.jar --main-class studio.Main --add-modules java.desktop,java.logging,java.prefs,java.management,jdk.unsupported --java-options "--enable-native-access=ALL-UNNAMED" || exit /b 1
+"%JAVA_HOME%\bin\jpackage.exe" --type app-image --name PluginStudio --app-version %STUDIO_VERSION% --icon native\icon.ico --dest release --input release\input --main-jar studio.jar --main-class studio.Main --add-modules java.desktop,java.logging,java.prefs,java.management,jdk.unsupported,jdk.compiler --java-options "--enable-native-access=ALL-UNNAMED" || exit /b 1
 where candle >nul 2>nul || (echo WiX 3 not found, setup program skipped & exit /b 0)
 "%JAVA_HOME%\bin\jpackage.exe" --type exe --name PluginStudio --app-version %STUDIO_VERSION% --vendor aivrelon --description "aivrelon Plugin Studio" --app-image release\PluginStudio --dest release\setup --win-per-user-install --win-dir-chooser --win-menu --win-menu-group aivrelon --win-shortcut --win-upgrade-uuid b1c7a0f4-3d58-4f7e-9a16-2e8d5c94f071 || exit /b 1
 move /y release\setup\PluginStudio-%STUDIO_VERSION%.exe release\plugin-studio-setup.exe >nul

@@ -72,6 +72,8 @@ final class PluginStore(val root: Path, prefs: Preferences):
       else fail("The file no longer exists.")
       val dir = contents(staging)
       val manifest = PluginManifest.read(dir).fold(problems => throw PluginError(problems), identity)
+      // Files from an archive are all new, so only a missing jar is built there.
+      manifest.jar.foreach(PluginBuild.update(dir, _, fresh = Files.isDirectory(source)).left.foreach(problems => throw PluginError(problems)))
       PreparedPlugin(manifest, PluginManifest.read(root.resolve(manifest.id)).toOption, dir)
     catch case NonFatal(error) =>
       delete(staging)

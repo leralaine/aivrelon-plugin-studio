@@ -11,10 +11,12 @@ import scala.util.{Failure, Success}
 
 /** Settings → Plugins: install, switch, inspect and remove. */
 /** `changed` receives the plugins every time they were read again.
-  * `trouble` tells why a script was switched off. `release` ends the script of a plugin whose folder is about to change; it is called in the background.
+  * `trouble` tells why a script was switched off. `release` ends a plugin whose folder is about to change; it is called in the background.
+  * `resting` starts the plugins with full access that were left out of a careful start.
   */
 final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, changed: Vector[InstalledPlugin] => Unit,
-                       trouble: String => Option[String], release: String => Unit):
+                       trouble: String => Option[String], release: String => Unit,
+                       resting: () => Option[() => Unit] = () => None):
   import Ui.*
   private val cards = VBox(8)
   private var owner: () => Window = () => null
@@ -46,7 +48,14 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
     case Success(plugins) =>
       changed(plugins)
       val conflicts = ActivePlugins.from(plugins).conflicts
-      cards.getChildren.setAll((if plugins.isEmpty then Vector(empty) else plugins.map(p => card(p, conflicts.getOrElse(p.folder, Vector.empty))))*)
+      val rest = resting().toVector.map { start =>
+        val box = VBox(8, label("Plugins with full access are resting", "row-title"),
+          label("aivrelon did not finish its last start while they were starting. If you know which one is to blame, switch it off or remove it first.", "small wrap"),
+          button("Start them now") { start(); reload() })
+        box.getStyleClass.add("card")
+        box
+      }
+      cards.getChildren.setAll((rest ++ (if plugins.isEmpty then Vector(empty) else plugins.map(p => card(p, conflicts.getOrElse(p.folder, Vector.empty)))))*)
     case Failure(error) => cards.getChildren.setAll(label("Cannot read the plugins folder: " + InBackground.message(error), "danger-text wrap"))
   }
 

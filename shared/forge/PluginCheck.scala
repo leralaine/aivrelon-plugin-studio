@@ -21,10 +21,24 @@ object PluginCheck:
         val head = Vector(s"plugin.json is fine: ${manifest.name} ${manifest.version}, ${PluginPage.details(manifest)}")
         manifest.level match
           case PluginLevel.Simple => Report(true, head :+ "OK")
-          case PluginLevel.FullAccess => Report(false, head :+ "Plugins with full access do not run yet. Use \"main\" for a script.")
+          case PluginLevel.FullAccess =>
+            val result = module(folder.toAbsolutePath.normalize, manifest)
+            Report(result.isRight, head ++ result.fold(problems => "The plugin does not work yet:" +: problems.map("  PROBLEM: " + _), identity))
           case PluginLevel.Script =>
             val result = Trial(folder.toAbsolutePath.normalize, manifest, answer, locate).run()
             Report(result.ok, head ++ result.lines)
+
+  /** Builds the sources aside and looks at the class without running it: it needs the real window. */
+  private def module(dir: Path, manifest: PluginManifest): Either[Vector[PluginProblem], Vector[String]] =
+    val built = PluginBuild.sources(dir).nonEmpty
+    val temp = Files.createTempFile("aivrelon-check-", ".jar")
+    try
+      val jar = if built then temp else dir.resolve(manifest.jar.get)
+      (if built then PluginBuild.build(dir, jar) else Right(())).flatMap { _ =>
+        scala.util.Using.resource(PluginLoader(manifest.id, jar))(PluginLoader.entry(_, manifest.entryClass.get)).left.map(reason => Vector(PluginProblem("class", reason)))
+      }.map(_ => Vector(if built then "The sources compile." else "The jar was found.", s"${manifest.entryClass.get} is a plugin.",
+        "What it does shows only in aivrelon: install it or press Try in Plugin Studio.", "OK"))
+    finally Files.deleteIfExists(temp)
 
   /** `--check-plugin <folder> [report file]`; the file helps on Windows, where a windowed program has no console. */
   def main(args: Seq[String]): Int = args match

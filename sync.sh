@@ -6,11 +6,12 @@ ROOT="${0:A:h}"
 CHECK=0; [[ "${1:-}" == "--check" ]] && { CHECK=1; shift; }
 FROM="${1:-$ROOT/../aivrelon}"
 TO="$ROOT"; (( CHECK )) && TO="$(mktemp -d)"
-SHARED=(AiAccess BuildAndThemes EditorIntelligence JsonContracts LocalAI Models PluginCheck PluginCommands PluginFormat PluginManifest
+SHARED=(AiAccess BuildAndThemes EditorIntelligence JsonContracts LocalAI Models PluginBuild PluginCheck PluginCommands PluginFormat PluginManifest
   PluginPage PluginPanel PluginScript PluginScripts PluginStore PluginTry Services Theme Ui UiText)
-rm -rf "$TO/shared/forge" "$TO/resources/kit" "$TO/resources/examples"
+rm -rf "$TO/shared/forge" "$TO/shared/aivrelon" "$TO/resources/kit" "$TO/resources/examples"
 mkdir -p "$TO/shared/forge" "$TO/resources/kit" "$TO/resources/examples"
 for name in $SHARED; do cp "$FROM/src/forge/$name.scala" "$TO/shared/forge/"; done
+mkdir -p "$TO/shared/aivrelon" && cp -R "$FROM/src/aivrelon/plugin" "$TO/shared/aivrelon/"
 cp "$FROM"/plugin-kit/* "$TO/resources/kit/"
 for dir in "$FROM"/examples/plugins/*(/); do cp -R "$dir" "$TO/resources/examples/"; done
 cp "$FROM/resources/styles.css" "$TO/resources/styles.css"

@@ -21,7 +21,7 @@ mkdir -p "$STAGE/input" "$STAGE/disk" release
 "$SCALA_CLI" --power package . --assembly --jvm system --server=false $FX -o "$STAGE/input/studio.jar" --force
 jpackage --type app-image --name "$NAME" --app-version "${STUDIO_VERSION:-1.0.0}" --icon native/icon.icns --dest "$STAGE" \
   --input "$STAGE/input" --main-jar studio.jar --main-class studio.Main --mac-package-identifier aivrelon.plugin.studio \
-  --add-modules java.desktop,java.logging,java.prefs,java.management,jdk.unsupported --java-options '--enable-native-access=ALL-UNNAMED'
+  --add-modules java.desktop,java.logging,java.prefs,java.management,jdk.unsupported,jdk.compiler --java-options '--enable-native-access=ALL-UNNAMED'
 codesign --force --deep --sign - "$STAGE/$NAME.app"
 codesign --verify --deep --strict "$STAGE/$NAME.app"
 ditto "$STAGE/$NAME.app" "$STAGE/disk/$NAME.app"

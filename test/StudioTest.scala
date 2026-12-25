@@ -15,7 +15,7 @@ class StudioTest extends munit.FunSuite:
   private def changes(raw: String, space: Option[Workspace]) = Assistant.parse(raw, space).fold(fail(_), _.changes)
 
   root.test("Every example and the starter become plugins that work") { dir =>
-    assertEquals(Kit.examples.groupBy(_.level).view.mapValues(_.size).toMap, Map("Simple" -> 2, "Script" -> 2))
+    assertEquals(Kit.examples.groupBy(_.level).view.mapValues(_.size).toMap, Map("Simple" -> 2, "Script" -> 2, "Full access" -> 2))
     val made = Kit.examples.map(example => Workspace.create(dir, example.id)(Kit.addExample(example.id, _))) :+ Workspace.create(dir, "my-plugin")(Kit.addStarter)
     made.foreach { space =>
       assert(Kit.rules.subsetOf(space.files.toSet), space.files.toString)
@@ -25,7 +25,7 @@ class StudioTest extends munit.FunSuite:
         val report = PluginCheck(space.folder)
         assert(report.ok, report.toString)
     }
-    assertEquals(Workspace.list(dir).size, 5)
+    assertEquals(Workspace.list(dir).size, 7)
     assertEquals(Workspace.create(dir, "my-plugin")(Kit.addStarter).folder.getFileName.toString, "my-plugin-2")
   }
 
@@ -106,6 +106,12 @@ class StudioTest extends munit.FunSuite:
     assertEquals(names, Set("plugin.json", "main.py"))
     val prepared = forge.PluginStore(dir.resolve("installed"), null).prepare(target)
     assertEquals(prepared.manifest.level, PluginLevel.Script)
+    // Java sources travel as they are, the jar is built where the plugin is installed.
+    val full = Workspace.create(dir, "b")(Kit.addExample("focus-mode", _))
+    assertEquals(full.pack(dir.resolve("full.aivplugin")), Right(()))
+    assertEquals(Using.resource(java.util.zip.ZipFile(dir.resolve("full.aivplugin").toFile))(_.entries().asScala.map(_.getName).toSet), Set("plugin.json", "src/example/FocusMode.java"))
+    full.write("src/example/FocusMode.java", "broken")
+    assert(full.pack(dir.resolve("full2.aivplugin")).left.exists(_.contains("FocusMode.java:1")))
     space.write("plugin.json", "{")
     assert(space.pack(dir.resolve("bad.aivplugin")).isLeft)
     assert(!Files.exists(dir.resolve("bad.aivplugin")))

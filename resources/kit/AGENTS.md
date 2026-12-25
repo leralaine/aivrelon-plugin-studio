@@ -8,7 +8,7 @@ You are helping a person make a plugin for aivrelon, a desktop code editor. The 
 2. Choose the simplest level that solves the task:
    - **Simple** — only `plugin.json`: commands with `ask`, `insert` or `run`, snippets, themes. Most ideas need nothing more.
    - **Script** — add `main`, a script. Only when the plugin must react to events, compute something, change text by rules or show a panel.
-   - Full access (`jar`, `class`) does not run yet. Never use it. If the idea needs it, say so.
+   - **Full access** — add `jar` and `class`, written in Java. Only when the plugin must change the window itself, draw something that panel items cannot show, or colour a new language. A mistake here can disturb the whole editor, so say why a script was not enough.
 3. Change `id` and `name` in `plugin.json`. Keep `"api": 1` and the `$schema` line. Raise `version` with every later change that the person installs.
 4. Write files only inside this folder. Do not change `AGENTS.md`, `CLAUDE.md` or `plugin.schema.json`.
 5. Check the plugin (see "Check") and fix every problem before you say that it is ready.
@@ -82,9 +82,82 @@ for line in sys.stdin:
     send(do="done")
 ```
 
+## Full access plugins
+
+`plugin.json` has `"jar": "plugin.jar"` and `"class": "example.MyPlugin"`. Put the sources in `src`, in folders that follow the package: `src/example/MyPlugin.java`. Do not make the jar: aivrelon builds it with Java 25 when the plugin is installed. Only the Java standard library, JavaFX (base, graphics, controls), RichTextFX and `aivrelon.plugin` are there; other libraries cannot be used.
+
+- The class is public, has a public constructor without parameters and implements `aivrelon.plugin.Plugin`: `void start(PluginContext context)` and, if needed, `void stop()`.
+- `start`, events and buttons run on the JavaFX thread. Never sleep, wait or work long there: use a thread and return with `Platform.runLater`.
+- Add everything through `context`: then aivrelon removes it by itself. Undo in `stop()` whatever you changed directly through `root()`, `stage()` or `editor()`, exactly to what it was before.
+- Never set a property that is bound (`isBound()`), never remove parts of aivrelon from the window: hide them with `setVisible` and `setManaged`. A `lookup` may find nothing.
+- Use colours of the theme in styles: `-forge-text`, `-forge-text-soft`, `-forge-muted`, `-forge-accent`, `-forge-control`, `-forge-border`, `-forge-danger`. Useful style classes: `side-view`, `card`, `row-title`, `muted`, `primary-button`, `chip-button`.
+- A plugin that fails to start is switched off at once, otherwise the second error within ten minutes does it.
+- `permissions` are not needed: `full` comes with `jar`.
+
+```java
+public interface PluginContext {
+    // Each of these returns a Runnable that removes it again.
+    Runnable addPanel(String id, String title, Node content);
+    Runnable showInEditor(Node content);            // covers the code editor
+    Runnable addToolbarItem(Node item);
+    Runnable addStatusItem(Node item);
+    Runnable addMenuItem(MenuItem item);            // menu of the code editor
+    Runnable addStyle(String css);                  // JavaFX CSS
+    // regular expression -> keyword, string, comment, number, type-name or call; the first match wins
+    Runnable addSyntax(String extension, LinkedHashMap<String, String> rules);
+    Runnable onCommand(String id, Runnable action); // a command of plugin.json without ask, insert and run
+    Runnable onEvent(String name, Consumer<EditorState> action); // opened, changed, saved, selection
+
+    void onStop(Runnable action);
+    void showPanel(String id);
+    EditorState current();   // file(), language(), text(), selection(), line(), project() - project may be null, file ""
+    List<String> files();
+    String read(String file);                       // these four throw IllegalStateException with a reason
+    void open(String file, int line);
+    void replaceText(String text);
+    void replaceSelection(String text);
+    void run(List<String> command);
+    CompletableFuture<String> ask(String text);     // the user's AI
+    void message(String text);
+    void log(String text);
+    Path folder();
+    Stage stage();
+    BorderPane root();
+    CodeArea editor();                              // RichTextFX
+}
+```
+
+A complete plugin:
+
+```java
+package example;
+
+import aivrelon.plugin.EditorState;
+import aivrelon.plugin.Plugin;
+import aivrelon.plugin.PluginContext;
+import javafx.scene.control.Label;
+
+public class MyPlugin implements Plugin {
+    private final Label words = new Label();
+
+    @Override
+    public void start(PluginContext context) {
+        context.addStatusItem(words);
+        context.onEvent("opened", this::count);
+        context.onEvent("changed", this::count);
+        count(context.current());
+    }
+
+    private void count(EditorState state) {
+        String text = state.text().strip();
+        words.setText((text.isEmpty() ? 0 : text.split("\\s+").length) + " words");
+    }
+}
+```
+
 ## Check
 
-Run the check after every change. It reads `plugin.json`, starts the script with a sample file, runs every script command, sends every event from `events` and uses every control of the panel once. It starts no programs from `run`, asks no AI and changes no files itself.
+Run the check after every change. It reads `plugin.json`, starts the script with a sample file, runs every script command, sends every event from `events` and uses every control of the panel once. For full access it compiles the sources and looks at the class, but cannot open the window: say that the person has to try it. It starts no programs from `run`, asks no AI and changes no files itself.
 
 Mac:
 
@@ -122,12 +195,12 @@ The last line is `OK` when everything works. `PROBLEM` lines say what to fix. If
 | `events` | list of `opened`, `changed`, `saved`, `selection` |  | What the script wants to hear about. |
 | `permissions` | list of `files.read`, `files.write`, `run`, `ai`, `full` |  | What the script may do through aivrelon. Simple commands need none. |
 | `icon` | text |  | Picture for the buttons, PNG or JPG in the plugin folder. |
-| `jar` | text |  | Full access. Does not run yet. |
-| `class` | text |  | Full access: the class to start. Does not run yet. |
+| `jar` | text |  | Full access: the jar with the plugin. With Java files in "src" aivrelon builds it by itself. |
+| `class` | text |  | Full access: the class that implements aivrelon.plugin.Plugin, for example "example.MyPlugin". |
 
 ### Commands
 
-A command. It has exactly one of ask, insert and run; with a "main" script it may have none, then the script receives the event "command".
+A command. It has exactly one of ask, insert and run; with "main" or "jar" it may have none, then the script receives the event "command" and the class its onCommand.
 
 | Field | Value | Required | Meaning |
 |---|---|---|---|
@@ -184,7 +257,7 @@ A colour theme. Contrast of text to background must be at least 4.5, of accent t
 | `files.write` | actions `edit` |
 | `run` | actions `run` |
 | `ai` | actions `ask` |
-| `full` | comes with `jar`, which does not run yet |
+| `full` | comes with `jar`, do not list it |
 
 ### Events
 

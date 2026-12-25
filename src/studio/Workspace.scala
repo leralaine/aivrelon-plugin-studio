@@ -20,7 +20,7 @@ object Kit:
   case class Example(id: String, name: String, description: String, level: String)
   lazy val examples: Vector[Example] = files.filter(_.matches("examples/[^/]+/plugin.json")).flatMap { path =>
     PluginManifest.parse(String(resource(path), "UTF-8")).toOption.map(m => Example(path.split("/")(1), m.name, m.description, m.level.title))
-  }.sortBy(example => (example.level != "Simple", example.name))
+  }.sortBy(example => (Vector("Simple", "Script").indexOf(example.level) match { case -1 => 9; case place => place }, example.name))
 
   private def copy(prefix: String, folder: Path, keep: String => Boolean): Unit =
     files.filter(_.startsWith(prefix)).map(path => path -> path.stripPrefix(prefix)).filter((_, name) => keep(name)).foreach { (path, name) =>

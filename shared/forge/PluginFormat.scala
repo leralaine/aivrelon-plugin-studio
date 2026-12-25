@@ -35,8 +35,8 @@ object PluginFormat:
     ("project", "the project folder; a full path in \"run\", its name elsewhere", "папка проекта: полный путь в `run`, имя в остальных случаях"),
     ("input:Question", "asks the user this question first", "сначала задаёт пользователю этот вопрос"))
 
-  val command: PluginShape = PluginShape("commands", "A command. It has exactly one of ask, insert and run; with a \"main\" script it may have none, then the script receives the event \"command\".",
-    "Команда. В ней ровно одно из `ask`, `insert` и `run`. Если у плагина есть скрипт `main`, можно не писать ни одного: тогда скрипт получит событие `command`.", Vector(
+  val command: PluginShape = PluginShape("commands", "A command. It has exactly one of ask, insert and run; with \"main\" or \"jar\" it may have none, then the script receives the event \"command\" and the class its onCommand.",
+    "Команда. В ней ровно одно из `ask`, `insert` и `run`. Если у плагина есть `main` или `jar`, можно не писать ни одного: тогда скрипт получит событие `command`, а класс — вызов `onCommand`.", Vector(
       need("id", id, "Unique in this plugin. Lowercase Latin letters, digits and hyphens.", "Имя команды внутри плагина: строчные латинские буквы, цифры и дефис."),
       need("title", Text(60), "What the user sees.", "Название, которое видит пользователь."),
       may("show", Texts(places), "Where the command appears. Without it, only in search.", "Где показать команду. Если не указано, она видна только в поиске."),
@@ -79,8 +79,8 @@ object PluginFormat:
     may("events", Texts(passive), "What the script wants to hear about.", "О чём сообщать скрипту."),
     may("permissions", Texts(PluginPermission.values.map(_.key).toVector), "What the script may do through aivrelon. Simple commands need none.", "Что скрипт может делать через aivrelon. Простым командам указывать не нужно."),
     may("icon", Text(), "Picture for the buttons, PNG or JPG in the plugin folder.", "Картинка для кнопок, PNG или JPG в папке плагина."),
-    may("jar", Text(), "Full access. Does not run yet.", "Полный доступ. Пока не запускается."),
-    may("class", Text(), "Full access: the class to start. Does not run yet.", "Полный доступ: какой класс запускать. Пока не запускается.")))
+    may("jar", Text(), "Full access: the jar with the plugin. With Java files in \"src\" aivrelon builds it by itself.", "Полный доступ: jar с плагином. Если в папке `src` есть файлы Java, aivrelon соберёт его сама."),
+    may("class", Text(), "Full access: the class that implements aivrelon.plugin.Plugin, for example \"example.MyPlugin\".", "Полный доступ: класс, который реализует `aivrelon.plugin.Plugin`, например `example.MyPlugin`.")))
 
   private val listRow = PluginShape("rows", "A row.", "Строка списка.", Vector(
     need("id", Text(1000), "Comes back as the value when the row is chosen.", "Придёт скрипту, когда строку выберут."),

@@ -1,7 +1,7 @@
 //> using scala 3.10.1
 //> using jvm 25
 //> using mainClass studio.Main
-//> using exclude native
+//> using exclude native resources
 //> using resourceDir resources
 //> using dep org.fxmisc.richtext:richtextfx:0.11.8
 //> using dep com.google.code.gson:gson:2.14.0

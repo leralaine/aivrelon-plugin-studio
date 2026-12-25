@@ -79,7 +79,9 @@ object PluginManifest:
     if !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) then Left(Vector(PluginProblem("", "There is no plugin.json in this folder.")))
     else if Files.size(file) > maxBytes then Left(Vector(PluginProblem("", "plugin.json is larger than 256 KB.")))
     else Try(Files.readString(file)).toEither.left.map(_ => Vector(PluginProblem("", "plugin.json is not UTF-8 text.")))
-      .flatMap(parse(_, name => insideFile(dir, name)))
+      .flatMap(parse(_, name => insideFile(dir, name) ||
+        // The jar of a plugin with sources is built when it is installed.
+        name.matches("[A-Za-z0-9._-]+\\.jar") && PluginBuild.sources(dir).nonEmpty))
 
   /** `exists` tells whether the plugin folder has the file. */
   def parse(json: String, exists: String => Boolean = _ => true): Either[Vector[PluginProblem], PluginManifest] =
@@ -122,7 +124,7 @@ object PluginManifest:
         reader.fail("permissions", "\"full\" is only for plugins with a \"jar\".")
       val manifest = PluginManifest(
         id, reader.text("name", 60), version, reader.optional("description", 300).getOrElse(""), reader.optional("author", 80).getOrElse(""),
-        reader.objects("commands").map(command(_, main.nonEmpty)), reader.objects("snippets").map(snippet), reader.objects("themes").map(theme),
+        reader.objects("commands").map(command(_, main.nonEmpty || jar.nonEmpty)), reader.objects("snippets").map(snippet), reader.objects("themes").map(theme),
         main, runtime, heard.toSet, jar, entry, file("icon"), permissions)
       def unique(field: String, ids: Vector[String]): Unit =
         ids.filter(_.nonEmpty).diff(ids.distinct).distinct.foreach(id => reader.fail(field, s"\"$id\" is used more than once."))
@@ -150,7 +152,7 @@ object PluginManifest:
         PluginAction.Run(command)
       case Vector() if script => PluginAction.Script
       case found =>
-        reader.fail("", if found.isEmpty then "Add what the command does: \"ask\", \"insert\", \"run\", or a \"main\" script for the plugin."
+        reader.fail("", if found.isEmpty then "Add what the command does: \"ask\", \"insert\", \"run\", or a \"main\" script or \"jar\" for the plugin."
           else s"Keep only one of ${found.map(quoted).mkString(", ")}.")
         PluginAction.Insert("")
     val show = reader.texts("show")
