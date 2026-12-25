@@ -222,6 +222,12 @@
 .code-area .has-error { -fx-background-color: rgba(255, 98, 104, 0.16); }
 .code-area .paragraph-box .imports-folded .text { -fx-fill: transparent; }
 .fold-chip { -fx-background-color: -forge-code-line; -fx-background-radius: 6px; -fx-text-fill: -forge-code-muted; -fx-font-family: "Menlo"; -fx-font-size: 12px; -fx-padding: 1px 8px; -fx-cursor: hand; }
+.code-area .paragraph-box .block-folded { -fx-background-color: -forge-code-line; }
+.code-area .paragraph-box .debug-line { -fx-background-color: rgba(255, 196, 77, 0.28); }
+.code-area .paragraph-box .lineno.breakpoint .text { -fx-fill: white; }
+.code-area .paragraph-box .lineno.breakpoint { -fx-background-color: -forge-danger; -fx-background-insets: 1px 14px 1px 8px; -fx-background-radius: 5px; -fx-text-fill: white; }
+.fold-mark { -fx-text-fill: -forge-code-muted; -fx-font-size: 12px; -fx-min-width: 12px; -fx-alignment: center; -fx-cursor: hand; }
+.fold-mark:hover { -fx-text-fill: -forge-code-text; }
 .fold-chip:hover { -fx-text-fill: -forge-code-text; }
 .import-question { -fx-text-fill: -forge-text-soft; -fx-font-size: 12px; -fx-padding: 4px 8px 0 8px; }
 
@@ -250,7 +256,15 @@
 .terminal-output, .terminal-input { -fx-background-color: transparent; -fx-border-color: transparent; }
 .terminal-input { -fx-border-color: -forge-border transparent transparent transparent; -fx-border-radius: 0; -fx-background-radius: 0; }
 .code-output { -fx-background-color: -forge-console; }
-.problems-list .list-cell { -fx-text-fill: -forge-danger; }
+.problems-list .list-cell { -fx-text-fill: -forge-danger; -fx-cursor: hand; }
+.problems-list .list-cell.warning { -fx-text-fill: -forge-warning; }
+.row-menu { -fx-background-color: transparent; -fx-border-color: transparent; -fx-padding: 0; }
+.row-menu > .arrow-button { -fx-padding: 0; -fx-max-width: 0; }
+.row-menu > .arrow-button > .arrow { -fx-padding: 0; -fx-shape: null; }
+.starter-list .list-cell { -fx-padding: 7px 10px; }
+.editor-notice { -fx-padding: 8px 12px; -fx-border-color: transparent transparent -forge-code-line transparent; }
+.editor-notice .label { -fx-text-fill: -forge-code-text; }
+.description { -fx-padding: 12px; }
 
 /* Source control */
 .change-code { -fx-font-family: "Menlo"; -fx-font-weight: bold; -fx-min-width: 14px; -fx-alignment: center; -fx-text-fill: -forge-accent-text; }

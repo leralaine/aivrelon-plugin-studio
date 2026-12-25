@@ -168,6 +168,11 @@
                 "Go",
                 "Rust",
                 "Python",
+                "JavaScript",
+                "TypeScript",
+                "HTML",
+                "CSS",
+                "JSON",
                 "Text"
               ]
             },

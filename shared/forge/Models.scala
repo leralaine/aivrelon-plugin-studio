@@ -11,8 +11,19 @@ enum Language(val title: String, val extension: String, val color: String):
   case Go extends Language("Go", "go", "#68d5db")
   case Rust extends Language("Rust", "rs", "#e69b69")
   case Python extends Language("Python", "py", "#78b7e8")
+  case JavaScript extends Language("JavaScript", "js", "#e8d44d")
+  case TypeScript extends Language("TypeScript", "ts", "#5b9fe8")
+  case Html extends Language("HTML", "html", "#ef8354")
+  case Css extends Language("CSS", "css", "#8f9bff")
+  case Json extends Language("JSON", "json", "#9fc67a")
 
   case Text extends Language("Text", "txt", "#b7bdd9")
+
+object Language:
+  private val others = Map("kts" -> Kotlin, "cc" -> Cpp, "cxx" -> Cpp, "h" -> Cpp, "hpp" -> Cpp, "mjs" -> JavaScript, "cjs" -> JavaScript, "jsx" -> JavaScript,
+    "mts" -> TypeScript, "cts" -> TypeScript, "tsx" -> TypeScript, "htm" -> Html, "vue" -> Html, "svelte" -> Html, "scss" -> Css, "less" -> Css, "jsonc" -> Json)
+  /** The language of an extension without its dot, in small letters. */
+  def of(extension: String): Option[Language] = Language.values.find(language => language != Text && language.extension == extension).orElse(others.get(extension))
 
 enum PerformanceMode(val title: String, val subtitle: String):
   case Notepad extends PerformanceMode("Notepad", "Instant launch · essentials only")
@@ -56,6 +67,7 @@ final class IdeState:
   val iconVivid = javafx.beans.property.SimpleIntegerProperty(100)
   val iconDepth = javafx.beans.property.SimpleIntegerProperty(0)
   val iconMatchesTheme = SimpleBooleanProperty(true)
+  val autoComplete = new SimpleBooleanProperty(true)
   val autoImports = SimpleBooleanProperty(true)
   val foldImports = SimpleBooleanProperty(true)
   /** From how many imports of one package a star is written. */

@@ -320,7 +320,7 @@ object JetBrainsTemplates:
   private[forge] def language(context: String): Option[Language] =
     val name = context.toUpperCase
     if name == "OTHER" then None
-    else if name.startsWith("JAVA_SCRIPT") || name.startsWith("JAVASCRIPT") then Some(Language.Text)
+    else if name.startsWith("JAVA_SCRIPT") || name.startsWith("JAVASCRIPT") then Some(Language.JavaScript)
     else Some(contexts.collectFirst { case (prefix, language) if name == prefix || name.startsWith(prefix + "_") || name.startsWith(prefix + ".") => language }.getOrElse(Language.Text))
 
   def convert(files: Map[String, Array[Byte]], xml: Array[Byte] => Option[Element]): (Vector[PluginSnippet], Vector[String]) =

@@ -64,6 +64,7 @@ object Ui:
       case "search" => "M17 10 A7.5 7.5 0 1 1 2 10 A7.5 7.5 0 1 1 17 10 M15 16 L22 23"
       case "close" => "M3 3 L15 15 M3 15 L15 3"
       case "send" => "M4 12 L12 4 L20 12 M12 4 V21"
+      case "node" => "M12 1 L22 7 V17 L12 23 L2 17 V7 Z M8 17 V8 L16 16 V7"
       case "folder" => "M1 3 H7 L10 6 H17 V15 H1 Z"
       case "terminal" => "M2 3 H22 V21 H2 Z M6 8 L10 12 L6 16 M13 16 H18"
       case "vcs" => "M9 4 A3 3 0 1 1 3 4 A3 3 0 1 1 9 4 M9 20 A3 3 0 1 1 3 20 A3 3 0 1 1 9 20 M21 7 A3 3 0 1 1 15 7 A3 3 0 1 1 21 7 M6 7 V17 M18 10 C18 14 12 13 6 17"

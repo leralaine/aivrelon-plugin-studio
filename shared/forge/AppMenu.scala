@@ -72,8 +72,8 @@ object AppMenu:
   val keys: Vector[String] = Vector("Shortcut+N", "Shortcut+O", "Shortcut+S", "Shortcut+Alt+S", "Shortcut+W", "Shortcut+Comma",
     "Shortcut+Z", "Shortcut+Shift+Z", "Shortcut+X", "Shortcut+C", "Shortcut+V", "Shortcut+A", "Shortcut+F", "Shortcut+G", "Shortcut+Shift+G", "Shortcut+R",
     "Shortcut+Equals", "Shortcut+Minus", "Shortcut+Digit0", "Shortcut+Digit1", "Shortcut+Digit2", "Shortcut+Digit3", "Shortcut+Digit4", "Ctrl+Shortcut+F",
-    "Shortcut+K", "Shortcut+L", "Shortcut+Alt+Right", "Shortcut+Alt+Left", "F2",
-    "Shortcut+Slash", "Shortcut+Period", "Shortcut+Alt+O", "Alt+Enter", "Shift+F6", "Shortcut+B", "Ctrl+R", "Ctrl+D", "Shortcut+F8", "Shortcut+M")
+    "Shortcut+K", "Shortcut+L", "Shortcut+Alt+Right", "Shortcut+Alt+Left", "F2", "F12", "Shift+F12", "F1", "F7", "F8", "Shift+F8", "Shortcut+Shift+R", "Shortcut+Alt+T",
+    "Shortcut+Slash", "Shortcut+Period", "Shortcut+Shift+Period", "Shortcut+Alt+O", "Alt+Enter", "Shift+F6", "Shortcut+B", "Ctrl+R", "Ctrl+D", "Shortcut+F8", "Shortcut+M")
 
 /** Plain changes of text behind the menu. */
 object TextTools:
@@ -111,8 +111,21 @@ object TextTools:
     val extension = if name.contains('.') then name.split('.').last.toLowerCase else ""
     if language == Language.Python || Set("py", "sh", "rb", "yml", "yaml", "toml", "properties", "conf", "ini").contains(extension) || Set("Dockerfile", "Makefile").contains(name) then Some("#")
     else if extension == "sql" then Some("--")
-    else if Set("txt", "md", "json", "xml", "html", "css", "csv", "lock", "").contains(extension) then None
+    else if Set("txt", "md", "json", "xml", "html", "htm", "vue", "svelte", "css", "csv", "lock", "").contains(extension) then None
     else Some("//")
+
+  /** What stands around a line in formats without a line mark. */
+  def commentPair(file: String): Option[(String, String)] = file.split('.').last.toLowerCase match
+    case "html" | "htm" | "vue" | "svelte" | "xml" | "md" => Some("<!-- " -> " -->")
+    case "css" => Some("/* " -> " */")
+    case _ => None
+  def toggleComment(lines: Vector[String], pair: (String, String)): Vector[String] =
+    val full = lines.filter(_.trim.nonEmpty)
+    val (open, close) = (pair._1.trim, pair._2.trim)
+    if full.nonEmpty && full.forall(line => line.trim.startsWith(open) && line.trim.endsWith(close)) then
+      lines.map(line => if line.isBlank then line else line.takeWhile(_.isWhitespace) + line.trim.stripPrefix(open).stripSuffix(close).trim)
+    // A comment inside of a comment would end it too early.
+    else lines.map(line => if line.isBlank || line.contains(close) then line else line.takeWhile(_.isWhitespace) + pair._1 + line.trim + pair._2)
 
   /** Adds the mark to every line, or takes it away when all of them have it. Empty lines stay as they are. */
   def toggleComment(lines: Vector[String], mark: String): Vector[String] =

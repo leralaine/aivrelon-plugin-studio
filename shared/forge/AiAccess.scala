@@ -67,6 +67,11 @@ object PlatformTools:
     (if windows then Vector.empty else Vector("/opt/homebrew/bin","/usr/local/bin","/usr/bin","/bin",
       sys.props("user.home") + "/.cargo/bin",sys.props("user.home") + "/.sdkman/candidates/kotlin/current/bin",
       "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin"))).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
+  /** A tool that a service starts. In Windows npm and its relatives are .cmd files beside a script for other systems. */
+  def program(name: String): Option[String] =
+    if name.contains("/") || Path.of(name).isAbsolute then Some(name).filter(path => Files.isRegularFile(Path.of(path)))
+    else if !windows || name.contains('.') then locate(name)
+    else search.iterator.flatMap(dir => Seq(".exe", ".cmd", ".bat").map(end => Path.of(dir, name + end))).find(Files.isRegularFile(_)).map(_.toString).orElse(locate(name))
   def locate(name: String): Option[String] =
     search.iterator.flatMap(dir => executableNames(name).map(n => Path.of(dir,n))).find(p => Files.isRegularFile(p) && Files.isExecutable(p)).map(_.toAbsolutePath.normalize.toString)
 
