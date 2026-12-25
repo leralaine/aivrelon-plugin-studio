@@ -73,6 +73,9 @@ object PlatformTools:
       "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin","/usr/local/share/dotnet","/usr/share/dotnet",sys.props("user.home") + "/.dotnet")) ++
     linuxFolders ++
     Vector(sys.props("user.home") + java.io.File.separator + ".dotnet" + java.io.File.separator + "tools")).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
+  /** A program named by its path inside a folder. Windows looks for it beside aivrelon instead, so the whole path is said. */
+  def inside(folder: Path, name: String): String =
+    if (name.contains('/') || name.contains(java.io.File.separatorChar)) && !Path.of(name).isAbsolute then folder.resolve(name).normalize.toString else name
   /** A tool that a service starts. In Windows npm and its relatives are .cmd files beside a script for other systems. */
   def program(name: String): Option[String] =
     if name.contains("/") || Path.of(name).isAbsolute then Some(name).filter(path => Files.isRegularFile(Path.of(path)))

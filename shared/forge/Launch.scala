@@ -211,7 +211,7 @@ final class Supervisor(event: (String, String, String) => Unit):
         val it = plan.commands.iterator
         while it.hasNext && exit == 0 && !stopped do
           val args = it.next()
-          val cmd = executable(args.head) +: args.tail
+          val cmd = executable(PlatformTools.inside(dir, args.head)) +: args.tail
           val builder = new ProcessBuilder(cmd.asJava).directory(dir.toFile).redirectErrorStream(true)
           builder.environment().put("PATH", path.mkString(java.io.File.pathSeparator))
           val process = Supervisor.this.synchronized {
