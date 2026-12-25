@@ -1,8 +1,5 @@
 package forge
 
-import javafx.beans.property.{SimpleBooleanProperty, SimpleStringProperty}
-import scala.collection.mutable
-
 enum Language(val title: String, val extension: String, val color: String):
   case Swift extends Language("Swift", "swift", "#f58a6b")
   case Cpp extends Language("C++", "cpp", "#72a7ff")
@@ -11,8 +8,20 @@ enum Language(val title: String, val extension: String, val color: String):
   case Go extends Language("Go", "go", "#68d5db")
   case Rust extends Language("Rust", "rs", "#e69b69")
   case Python extends Language("Python", "py", "#78b7e8")
+  case CSharp extends Language("C#", "cs", "#a78bfa")
+  case JavaScript extends Language("JavaScript", "js", "#e8d44d")
+  case TypeScript extends Language("TypeScript", "ts", "#5b9fe8")
+  case Html extends Language("HTML", "html", "#ef8354")
+  case Css extends Language("CSS", "css", "#8f9bff")
+  case Json extends Language("JSON", "json", "#9fc67a")
 
   case Text extends Language("Text", "txt", "#b7bdd9")
+
+object Language:
+  private val others = Map("kts" -> Kotlin, "cc" -> Cpp, "cxx" -> Cpp, "h" -> Cpp, "hpp" -> Cpp, "mjs" -> JavaScript, "cjs" -> JavaScript, "jsx" -> JavaScript,
+    "mts" -> TypeScript, "cts" -> TypeScript, "tsx" -> TypeScript, "htm" -> Html, "vue" -> Html, "svelte" -> Html, "scss" -> Css, "less" -> Css, "jsonc" -> Json, "razor" -> Html, "cshtml" -> Html)
+  /** The language of an extension without its dot, in small letters. */
+  def of(extension: String): Option[Language] = Language.values.find(language => language != Text && language.extension == extension).orElse(others.get(extension))
 
 enum PerformanceMode(val title: String, val subtitle: String):
   case Notepad extends PerformanceMode("Notepad", "Instant launch · essentials only")
@@ -29,34 +38,10 @@ case class SourceFile(val name: String, val language: Language, val initialCode:
 case class DbRow(val id: String, val name: String, val status: String, val value: String)
 case class Container(val name: String, val image: String, val port: String, var running: Boolean)
 
-final class IdeState:
-  val languages: mutable.LinkedHashMap[Language, SimpleBooleanProperty] =
-    mutable.LinkedHashMap.from(Language.values.map(l => l -> new SimpleBooleanProperty(true)))
-  val databaseEnabled = SimpleBooleanProperty(true)
-  val dockerEnabled = SimpleBooleanProperty(true)
-  val aiEnabled = SimpleBooleanProperty(true)
-  val aiDatabaseAccess = SimpleBooleanProperty(true)
-  val aiCodeAccess = SimpleBooleanProperty(true)
-  val aiTerminalAccess = SimpleBooleanProperty(true)
-  val aiDebugAccess = SimpleBooleanProperty(true)
-  val provider = SimpleStringProperty("Kimi")
-  val performance = SimpleStringProperty(PerformanceMode.Balanced.title)
-  val theme = SimpleStringProperty("System")
-  val accent = SimpleStringProperty("Violet")
-  val fontSize = SimpleStringProperty("13")
-  val glass = javafx.beans.property.SimpleIntegerProperty(75)
-  val strength = javafx.beans.property.SimpleIntegerProperty(100)
-  /** Of the current theme; every theme keeps its own. */
-  val darkness = javafx.beans.property.SimpleIntegerProperty(60)
-  val iconVivid = javafx.beans.property.SimpleIntegerProperty(100)
-  val iconDepth = javafx.beans.property.SimpleIntegerProperty(0)
-  val iconMatchesTheme = SimpleBooleanProperty(true)
-  val status = SimpleStringProperty("Ready")
-
-  def mode: PerformanceMode =
-    PerformanceMode.values.find(_.title == performance.get()).getOrElse(PerformanceMode.Balanced)
-
-  def languageEnabled(language: Language): Boolean = languages(language).get()
+/** From how many imports of one package a star is written. */
+case class StarLimits(classes: Int = StarLimits.usual, statics: Int = StarLimits.usual)
+object StarLimits:
+  val usual = 100
 
 object DemoData:
   val files: Vector[SourceFile] = Vector(

@@ -8,13 +8,20 @@ import scala.util.{Try, Using}
 import scala.util.control.NonFatal
 
 object EntryPoint:
-  private val noise = """(?s)/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""".r
+  private val noise = """(?s)/\*.*?\*/|//[^\n]*|"[^"\\]*+(?:\\.[^"\\]*+)*+"|'[^'\\]*+(?:\\.[^'\\]*+)*+'""".r
   def runnable(f: SourceFile): Boolean =
     val raw = f.code
     val text = noise.replaceAllIn(raw, " ")
     def has(pattern: String) = pattern.r.findFirstIn(text).isDefined
     f.language match
-      case Language.Text => false
+      case Language.Text | Language.Html | Language.Css | Language.Json => false
+      // Node.js runs these. Code for a browser and tags need the project's own scripts.
+      case Language.JavaScript | Language.TypeScript => !Set("jsx", "tsx")(f.name.split('.').last) && raw.trim.nonEmpty && !f.name.endsWith(".d.ts") &&
+        !has("""\b(?:document|window)\s*\.""") && !(f.name.endsWith(".js") && has("""<[A-Za-z][^>]*/>|</[A-Za-z]"""))
+      case Language.CSharp => has("""\bstatic\s+(?:async\s+)?(?:void|int|Task(?:\s*<\s*int\s*>)?)\s+Main\s*\(""") ||
+        // Without Main the statements themselves are the program. They come before every type.
+        CSharp.mask(raw).linesIterator.map(_.trim).filterNot(line => line.isEmpty || line.startsWith("#") || line.startsWith("[") || CSharp.isUsing(line)).nextOption()
+          .exists(line => !line.matches("(namespace|public|internal|private|protected|abstract|sealed|static|partial|file|readonly|class|struct|interface|enum|record|delegate|extern|unsafe|ref)\\b.*|[{}].*"))
       case Language.Java => has("""\bvoid\s+main\s*\(\s*(?:(?:final\s+)?(?:java\.lang\.)?String\s*(?:\[\s*\]|\.\.\.)\s*\w+)?\s*\)\s*(?:throws\s+[\w., ]+)?\s*\{""")
       case Language.Kotlin => has("""\bfun\s+main\s*\(\s*(?:\w+\s*:\s*Array\s*<\s*String\s*>)?\s*\)\s*(?::\s*Unit\s*)?[={]""")
       case Language.Go => has("""(?m)^\s*package\s+main\b""") && has("""\bfunc\s+main\s*\(\s*\)\s*\{""")
@@ -28,7 +35,9 @@ object EntryPoint:
     val n = Path.of(f.name).getFileName.toString
     val run = Seq(if PlatformTools.windows then "./program.exe" else "./program")
     f.language match
-      case Language.Text => throw IllegalArgumentException("No standalone runner")
+      case Language.JavaScript | Language.TypeScript => List(Seq("node", n))
+      case Language.Text | Language.Html | Language.Css | Language.Json => throw IllegalArgumentException("No standalone runner")
+      case Language.CSharp => List(Seq("dotnet", "run", n))
       case Language.Swift => List(Seq("swiftc") ++ (if f.code.contains("@main") then Seq("-parse-as-library") else Nil) ++ Seq(n,"-o",run.head.stripPrefix("./")), run)
       case Language.Cpp => List(Seq("c++","-std=c++17",n,"-o",run.head.stripPrefix("./")), run)
       case Language.Java =>
@@ -39,7 +48,35 @@ object EntryPoint:
       case Language.Kotlin => List(Seq("kotlinc",n,"-include-runtime","-d","program.jar"), Seq("java","-jar","program.jar"))
       case Language.Go => List(Seq("go","build","-o",run.head.stripPrefix("./"),n), run)
       case Language.Rust => List(Seq("rustc",n,"-o",run.head.stripPrefix("./")), run)
-      case Language.Python => List(Seq("python3","-u",n))
+      case Language.Python => List(Seq(PythonHome.name,"-u",n))
+
+/** Python of a project lives in its folder `.venv`. */
+object PythonHome:
+  /** Python for Windows is called python, elsewhere python3. */
+  val name: String = if PlatformTools.windows then "python" else "python3"
+  def inside(folder: Path): Path = if PlatformTools.windows then folder.resolve(".venv").resolve("Scripts").resolve("python.exe") else folder.resolve(".venv").resolve("bin").resolve("python")
+  def of(folder: Path): String = Some(inside(folder)).filter(Files.isExecutable(_)).fold(name)(_.toString)
+
+/** A program that belongs to a project runs where it lies, with its neighbours, data and packages. */
+object InPlace:
+  private def above(folder: Path, root: Path, files: String*): Option[Path] =
+    Iterator.iterate(folder)(_.getParent).takeWhile(at => at != null && at.startsWith(root)).find(at => files.exists(name => Files.isRegularFile(at.resolve(name))))
+  /** The folder and the commands. */
+  def of(file: SourceFile, path: Path, root: Path): Option[(Path, Vector[Vector[String]])] = file.language match
+    case Language.Python =>
+      val home = Iterator.iterate(path.getParent)(_.getParent).takeWhile(at => at != null && at.startsWith(root)).find(at => Files.isDirectory(at.resolve(".venv"))).getOrElse(root)
+      Some(home -> Vector(Vector(PythonHome.of(home), "-u", home.relativize(path).toString)))
+    case Language.Go => above(path.getParent, root, "go.mod").map(_ => path.getParent -> Vector(Vector("go", "run", ".")))
+    case Language.Rust => above(path.getParent, root, "Cargo.toml").filter(_.resolve("src/main.rs") == path).map(_ -> Vector(Vector("cargo", "run")))
+    case Language.Swift => above(path.getParent, root, "Package.swift").map(_ -> Vector(Vector("swift", "run")))
+    case Language.Java | Language.Kotlin =>
+      above(path.getParent, root, "build.gradle.kts", "build.gradle").filter(at => Vector("build.gradle.kts", "build.gradle").map(at.resolve).filter(Files.isRegularFile(_)).exists(script =>
+        Try(Files.readString(script)).toOption.exists(text => "\\bapplication\\b".r.findFirstIn(text).nonEmpty && "mainClass".r.findFirstIn(text).nonEmpty))).map { at =>
+        val wrapper = above(at, root, if PlatformTools.windows then "gradlew.bat" else "gradlew").map(_.resolve(if PlatformTools.windows then "gradlew.bat" else "gradlew").toString)
+        // The wrapper of a downloaded project may have lost its right to run.
+        at -> Vector(wrapper.fold(Vector("gradle"))(script => if PlatformTools.windows then Vector(script) else Vector("sh", script)) ++ Vector("--console=plain", "run"))
+      }
+    case _ => None
 
 enum Gate(val title: String):
   case Started extends Gate("No wait")
@@ -103,7 +140,7 @@ final class Supervisor(event: (String, String, String) => Unit):
   private val path = PlatformTools.search
   private def executable(name: String): String =
     if name.contains("/") || Path.of(name).isAbsolute || name.contains(java.io.File.separator) then name
-    else PlatformTools.locate(name).getOrElse(throw IllegalArgumentException(s"$name not found. Install the toolchain or specify its full path."))
+    else PlatformTools.program(name).getOrElse(throw IllegalArgumentException(s"$name not found. Install the toolchain or specify its full path."))
   private def open(port: Int): Boolean =
     Try(Using.resource(new Socket())(_.connect(new InetSocketAddress("127.0.0.1", port), 150))).isSuccess
 
@@ -174,9 +211,9 @@ final class Supervisor(event: (String, String, String) => Unit):
         val it = plan.commands.iterator
         while it.hasNext && exit == 0 && !stopped do
           val args = it.next()
-          val cmd = executable(args.head) +: args.tail
+          val cmd = executable(PlatformTools.inside(dir, args.head)) +: args.tail
           val builder = new ProcessBuilder(cmd.asJava).directory(dir.toFile).redirectErrorStream(true)
-          builder.environment().put("PATH", path.mkString(java.io.File.pathSeparator))
+          PlatformTools.putPath(builder.environment(), path.mkString(java.io.File.pathSeparator))
           val process = Supervisor.this.synchronized {
             if stopped then throw InterruptedException()
             report(if it.hasNext then "Compiling" else "Starting")

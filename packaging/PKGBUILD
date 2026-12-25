@@ -1,0 +1,19 @@
+# The program is built before: build-linux.sh puts it into the folder "app" beside this file.
+pkgname=aivrelon-plugin-studio
+pkgver=${STUDIO_VERSION:-1.0.0}
+pkgrel=1
+pkgdesc="Make plugins for aivrelon"
+arch=('x86_64')
+url="https://github.com/leralaine/aivrelon-plugin-studio"
+license=('custom')
+depends=('gtk3' 'libx11' 'libxtst' 'libxxf86vm' 'libglvnd' 'alsa-lib' 'freetype2' 'fontconfig' 'ttf-dejavu' 'hicolor-icon-theme')
+optdepends=('aivrelon: try plugins in the editor' 'libsecret: keeps the key of your own AI server' 'xdg-utils: open folders' 'xorg-xwayland: needed on Wayland')
+options=('!strip' '!debug')
+
+package() {
+  install -d "$pkgdir/opt" "$pkgdir/usr/bin"
+  cp -a "$startdir/app" "$pkgdir/opt/aivrelon-plugin-studio"
+  ln -s /opt/aivrelon-plugin-studio/bin/aivrelon-plugin-studio "$pkgdir/usr/bin/aivrelon-plugin-studio"
+  install -Dm644 "$startdir/aivrelon-plugin-studio.desktop" "$pkgdir/usr/share/applications/aivrelon-plugin-studio.desktop"
+  install -Dm644 "$startdir/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/aivrelon-plugin-studio.png"
+}

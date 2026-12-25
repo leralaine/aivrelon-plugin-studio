@@ -102,6 +102,9 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
       FileChooser.ExtensionFilter("aivrelon plugin", "*.aivplugin"), FileChooser.ExtensionFilter("JetBrains plugin, theme or templates", "*.zip", "*.jar", "*.icls", "*.json", "*.xml"))
     Option(chooser.showOpenDialog(owner())).foreach(file => prepare(file.toPath))
 
+  /** A plugin file that aivrelon was started with. It is checked and asked about like a chosen one. */
+  def offer(file: Path): Unit = prepare(file)
+
   private def chooseFolder(): Unit =
     val chooser = DirectoryChooser()
     chooser.setTitle("Choose a folder with plugin.json")

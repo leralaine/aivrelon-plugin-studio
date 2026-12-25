@@ -61,12 +61,30 @@ final class AiAccess(val prefs: Preferences):
 object PlatformTools:
   val windows = System.getProperty("os.name").startsWith("Windows")
   val mac = System.getProperty("os.name").startsWith("Mac")
+  val linux = !windows && !mac
+  /** Where Linux puts programs that a desktop session does not always have in its PATH. */
+  private def linuxFolders: Vector[String] = if !linux then Vector.empty
+    else Vector(".local/bin", ".npm-global/bin", "go/bin").map(sys.props("user.home") + "/" + _) :+ "/usr/local/go/bin"
   def executableNames(name: String): Seq[String] =
     if windows && !name.toLowerCase.endsWith(".exe") then Seq(name+".exe",name) else Seq(name)
   val search = (Option(System.getenv("PATH")).getOrElse("").split(java.io.File.pathSeparator).toVector ++
     (if windows then Vector.empty else Vector("/opt/homebrew/bin","/usr/local/bin","/usr/bin","/bin",
       sys.props("user.home") + "/.cargo/bin",sys.props("user.home") + "/.sdkman/candidates/kotlin/current/bin",
-      "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin"))).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
+      "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin","/usr/local/share/dotnet","/usr/share/dotnet",sys.props("user.home") + "/.dotnet")) ++
+    linuxFolders ++
+    Vector(sys.props("user.home") + java.io.File.separator + ".dotnet" + java.io.File.separator + "tools")).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
+  /** A program named by its path inside a folder. Windows looks for it beside aivrelon instead, so the whole path is said. */
+  def inside(folder: Path, name: String): String =
+    if (name.contains('/') || name.contains(java.io.File.separatorChar)) && !Path.of(name).isAbsolute then folder.resolve(name).normalize.toString else name
+  /** Gives a program the folders to look in. Windows calls the variable "Path", and a second one named "PATH" beside it breaks MSBuild. */
+  def putPath(environment: java.util.Map[String, String], folders: String): Unit =
+    environment.keySet.removeIf(_.equalsIgnoreCase("PATH"))
+    environment.put("PATH", folders)
+  /** A tool that a service starts. In Windows npm and its relatives are .cmd files beside a script for other systems. */
+  def program(name: String): Option[String] =
+    if name.contains("/") || Path.of(name).isAbsolute then Some(name).filter(path => Files.isRegularFile(Path.of(path)))
+    else if !windows || name.contains('.') then locate(name)
+    else search.iterator.flatMap(dir => Seq(".exe", ".cmd", ".bat").map(end => Path.of(dir, name + end))).find(Files.isRegularFile(_)).map(_.toString).orElse(locate(name))
   def locate(name: String): Option[String] =
     search.iterator.flatMap(dir => executableNames(name).map(n => Path.of(dir,n))).find(p => Files.isRegularFile(p) && Files.isExecutable(p)).map(_.toAbsolutePath.normalize.toString)
 
@@ -92,7 +110,8 @@ object Proposals:
       "Cargo.toml" -> Vector("cargo","test"),"go.mod" -> Vector("go","test","./..."),
       "pyproject.toml" -> Vector("python3","-m","pytest"),"pytest.ini" -> Vector("python3","-m","pytest"),
       "Package.swift" -> Vector("swift","test"))
-    (common ++ tests.collect { case (file,args) if Files.isRegularFile(root.resolve(file)) => args })
+    val solution = Option(root.toFile.list()).exists(_.exists(name => Set("sln","slnx","csproj")(name.split('.').last)))
+    (common ++ (if solution then Vector(Vector("dotnet","build"),Vector("dotnet","test")) else Vector.empty) ++ tests.collect { case (file,args) if Files.isRegularFile(root.resolve(file)) => args })
       .distinct.flatMap(args => PlatformTools.locate(args.head).map(path => AiTask(args,path)))
 
   def instructions(mode: AccessMode, tasks: Vector[AiTask], canEdit: Boolean): String =

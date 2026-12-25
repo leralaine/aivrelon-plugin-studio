@@ -9,7 +9,9 @@
 
 **Windows**: запустите `plugin-studio-setup.exe` и выберите папку.
 
-Чтобы попробовать плагин, нужна aivrelon с поддержкой плагинов. Чтобы ИИ писал плагины, нужна одна из программ: Codex (ChatGPT), Kimi или Claude Code, в которой вы уже вошли в свой аккаунт.
+**Arch Linux**: `sudo pacman -U aivrelon-plugin-studio-*.pkg.tar.zst`. На других Linux распакуйте архив и запустите `aivrelon-plugin-studio/bin/aivrelon-plugin-studio`. Ключ своего ИИ хранится, если установлен `libsecret`.
+
+Чтобы попробовать плагин, нужна aivrelon с поддержкой плагинов. Чтобы ИИ писал плагины, нужна одна из программ: Codex (ChatGPT), Kimi или Claude Code, в которой вы уже вошли в свой аккаунт. Или свой ИИ: нажмите **+** рядом со списком и укажите адрес сервера с протоколом OpenAI — модель на этом компьютере (Ollama, LM Studio) или сервис в интернете с вашим ключом. Ключ хранится в защищённом хранилище системы.
 
 ## Как пользоваться
 
@@ -28,6 +30,7 @@
 
 - Mac: `./build.sh` собирает программу и установщик, `./build.sh run` запускает без сборки.
 - Windows: `build.cmd` и `build.cmd run`.
+- Linux: `./build-linux.sh` и `./build-linux.sh run`.
 - Формат плагинов, проверка, оформление и примеры копируются из репозитория `aivrelon-mac`: `./sync.sh`. Папки `shared`, `resources/kit` и `resources/examples` здесь не правят. `./sync.sh --check` показывает расхождения.
 - Проверка с настоящим ИИ, тратит один запрос: `AIVRELON_REAL_AI=ChatGPT` перед запуском тестов.
 

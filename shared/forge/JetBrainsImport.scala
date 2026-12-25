@@ -314,13 +314,13 @@ object JetBrainsThemes:
 
 /** Live templates become snippets with fields. */
 object JetBrainsTemplates:
-  private val contexts: Vector[(String, Language)] = Vector("KOTLIN" -> Language.Kotlin, "JAVA" -> Language.Java, "GO" -> Language.Go, "PYTHON" -> Language.Python,
+  private val contexts: Vector[(String, Language)] = Vector("KOTLIN" -> Language.Kotlin, "JAVA" -> Language.Java, "GO" -> Language.Go, "CSHARP" -> Language.CSharp, "PYTHON" -> Language.Python,
     "RUST" -> Language.Rust, "SWIFT" -> Language.Swift, "OC" -> Language.Cpp, "CPP" -> Language.Cpp, "C++" -> Language.Cpp)
   /** JAVA_CODE is Java, JAVA_SCRIPT is not. Languages that aivrelon knows only as text give Text. */
   private[forge] def language(context: String): Option[Language] =
     val name = context.toUpperCase
     if name == "OTHER" then None
-    else if name.startsWith("JAVA_SCRIPT") || name.startsWith("JAVASCRIPT") then Some(Language.Text)
+    else if name.startsWith("JAVA_SCRIPT") || name.startsWith("JAVASCRIPT") then Some(Language.JavaScript)
     else Some(contexts.collectFirst { case (prefix, language) if name == prefix || name.startsWith(prefix + "_") || name.startsWith(prefix + ".") => language }.getOrElse(Language.Text))
 
   def convert(files: Map[String, Array[Byte]], xml: Array[Byte] => Option[Element]): (Vector[PluginSnippet], Vector[String]) =
@@ -356,7 +356,7 @@ object JetBrainsTemplates:
 
   /** "text" in quotes is a value; anything else is a function of IntelliJ. */
   private def literal(expression: String): Option[String] =
-    "^\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*$".r.findFirstMatchIn(expression).map(_.group(1).replace("\\\"", "\"").replace("\\\\", "\\"))
+    "^\\s*\"([^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+)\"\\s*$".r.findFirstMatchIn(expression).map(_.group(1).replace("\\\"", "\"").replace("\\\\", "\\"))
 
 /** External tools: a program with arguments. */
 object JetBrainsTools:

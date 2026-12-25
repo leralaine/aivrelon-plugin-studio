@@ -52,7 +52,7 @@ object CliLocator:
         val bundled = "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
         Seq("/Applications/" + bundled, Paths.get(userHome, "Applications", bundled).toString,
           "/Applications/Codex.app/Contents/Resources/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
-          Paths.get(userHome, ".local", "bin", "codex").toString)
+          Paths.get(userHome, ".local", "bin", "codex").toString, Paths.get(userHome, ".npm-global", "bin", "codex").toString)
       case CliKind.Kimi => Seq(Paths.get(userHome, ".kimi-code", "bin", kind.executableName).toString)
       case CliKind.Claude => Seq(Paths.get(userHome, ".local", "bin", kind.executableName).toString)
     (pathCandidates ++ standardCandidates).distinct.find(executable)
@@ -321,10 +321,19 @@ object DemoSql:
 
 object SystemTheme:
   def isDark(): Boolean =
-    if !PlatformTools.mac then return false
+    if PlatformTools.mac then answer("/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle").exists(_.trim.equalsIgnoreCase("Dark"))
+    else if PlatformTools.linux then
+      // The portal is the common way of Linux desktops. GNOME also keeps it in its settings.
+      answer("gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop",
+        "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme").flatMap(portalSays)
+        .orElse(answer("gsettings", "get", "org.gnome.desktop.interface", "color-scheme").map(_.contains("prefer-dark"))).getOrElse(false)
+    else false
+  /** The portal answers `(<<uint32 1>>,)`: 1 is dark, 2 is light, 0 says nothing. */
+  def portalSays(text: String): Option[Boolean] = "uint32 ([12])".r.findFirstMatchIn(text).map(_.group(1) == "1")
+  private def answer(command: String*): Option[String] =
     try
-      val process = ProcessBuilder("/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle").start()
+      val process = ProcessBuilder(command*).start()
       val completed = process.waitFor(400, TimeUnit.MILLISECONDS)
       if process.isAlive then process.destroy()
-      completed && process.exitValue() == 0 && String(process.getInputStream.readAllBytes()).trim.equalsIgnoreCase("Dark")
-    catch case _: Exception => false
+      Option.when(completed && process.exitValue() == 0)(String(process.getInputStream.readAllBytes()))
+    catch case _: Exception => None

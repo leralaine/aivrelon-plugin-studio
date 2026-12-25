@@ -132,9 +132,9 @@ class StudioTest extends munit.FunSuite:
   }
 
   test("A refusal tells how to sign in") {
-    val kind = forge.CliKind.Claude
-    assert(StudioWindow.refusal(kind, "Failed to authenticate. API Error: 401 token has expired").contains("run claude"))
-    assert(!StudioWindow.refusal(kind, "Model is overloaded").contains("sign in"))
+    val kind = Ai.Program(forge.CliKind.Claude)
+    assert(Ai.refusal(kind, "Failed to authenticate. API Error: 401 token has expired").contains("run claude"))
+    assert(!Ai.refusal(kind, "Model is overloaded").contains("sign in"))
   }
 
   /** Costs a real request, so it runs only on demand: AIVRELON_REAL_AI=Claude (or ChatGPT, Kimi). */
@@ -143,7 +143,7 @@ class StudioTest extends munit.FunSuite:
     assume(name.nonEmpty, "Only on demand")
     val kind = forge.CliKind.valueOf(name)
     val prompt = Assistant.prompt(Option(System.getenv("AIVRELON_REAL_IDEA")).getOrElse("A panel that shows how many words and lines the open file has and changes while I type."), None, Vector.empty, None)
-    val result = Assistant.ask(kind, prompt).fold(fail(_), _.result.get(9, java.util.concurrent.TimeUnit.MINUTES))
+    val result = Ai.ask(Ai.Program(kind), prompt, Secrets.system(java.util.prefs.Preferences.userRoot())).fold(fail(_), _.result.get(9, java.util.concurrent.TimeUnit.MINUTES))
     assertEquals(result.exitCode, 0, result.combinedOutput)
     val answer = Assistant.parse(result.stdout, None).fold(fail(_), identity)
     val made = Workspace.create(dir, "made") { folder =>

@@ -1,10 +1,9 @@
 package forge
 
 import scala.collection.mutable
-import scala.util.matching.Regex
 
-case class Completion(label: String, insert: String, detail: String, fields: Vector[SnippetField] = Vector.empty)
-case class Diagnostic(line: Int, column: Int, message: String, suggestion: String, fixedCode: Option[String])
+case class Completion(label: String, insert: String, detail: String, fields: Vector[SnippetField] = Vector.empty, path: Option[String] = None, exact: Option[ServerCompletion] = None)
+case class Diagnostic(line: Int, column: Int, message: String, suggestion: String, fixedCode: Option[String], source: String = "", warning: Boolean = false, file: Option[String] = None)
 
 object CompletionEngine:
   private val common = Vector(
@@ -12,6 +11,19 @@ object CompletionEngine:
     Completion("for", "for item in items {\n    \n}", "Iteration"),
     Completion("println", "println(\"\")", "Console output")
   )
+  private def snippet(label: String, text: String, detail: String, fields: (String, String)*): Completion =
+    Completion(label, text, detail, fields.map(SnippetField(_, _)).toVector)
+  private val script = Vector(
+    snippet("function", "function $name$($input$) {\n    $END$\n}", "Function", "name" -> "name", "input" -> ""),
+    snippet("arrow", "const $name$ = ($input$) => {\n    $END$\n};", "Arrow function", "name" -> "name", "input" -> ""),
+    snippet("class", "class $Name$ {\n    constructor() {\n        $END$\n    }\n}", "Class", "Name" -> "Name"),
+    snippet("if", "if ($condition$) {\n    $END$\n}", "Conditional block", "condition" -> "condition"),
+    snippet("for", "for (const $item$ of $items$) {\n    $END$\n}", "Every item of a list", "item" -> "item", "items" -> "items"),
+    snippet("try", "try {\n    $END$\n} catch (error) {\n    console.error(error);\n}", "Catch an error"),
+    snippet("clog", "console.log($value$);", "Print a value", "value" -> "value"),
+    snippet("import", "import { $name$ } from \"$module$\";", "Import", "name" -> "name", "module" -> "./module"),
+    snippet("fetch", "const response = await fetch(\"$address$\");\nconst $data$ = await response.json();", "Load JSON", "address" -> "/api", "data" -> "data"))
+  private val own = Set(Language.JavaScript, Language.TypeScript, Language.Html, Language.Css, Language.Json, Language.CSharp)
   private val byLanguage: Map[Language, Vector[Completion]] = Map(
     Language.Swift -> Vector(
       Completion("func", "func name() -> Void {\n    \n}", "Swift function"),
@@ -49,6 +61,38 @@ object CompletionEngine:
       Completion("impl", "impl Type {\n    \n}", "Implementation block"),
       Completion("println!", "println!(\"{}\");", "Standard output")
     ),
+    Language.CSharp -> Vector(
+      snippet("class", "public class $Name$\n{\n    $END$\n}", "Class", "Name" -> "Name"),
+      snippet("record", "public record $Name$($Type$ $Value$);", "Record", "Name" -> "Name", "Type" -> "string", "Value" -> "Value"),
+      snippet("interface", "public interface I$Name$\n{\n    $END$\n}", "Interface", "Name" -> "Name"),
+      snippet("enum", "public enum $Name$\n{\n    $END$\n}", "Enum", "Name" -> "Name"),
+      snippet("prop", "public $type$ $Name$ { get; set; }", "Property", "type" -> "string", "Name" -> "Name"),
+      snippet("ctor", "public $Name$($input$)\n{\n    $END$\n}", "Constructor", "Name" -> "Name", "input" -> ""),
+      snippet("method", "public $void$ $Name$($input$)\n{\n    $END$\n}", "Method", "void" -> "void", "Name" -> "Name", "input" -> ""),
+      snippet("main", "public static void Main(string[] args)\n{\n    $END$\n}", "Entry point"),
+      snippet("cw", "Console.WriteLine($value$);", "Print a value", "value" -> "value"),
+      snippet("if", "if ($condition$)\n{\n    $END$\n}", "Conditional block", "condition" -> "condition"),
+      snippet("for", "for (var $i$ = 0; $i$ < $count$; $i$++)\n{\n    $END$\n}", "Loop with a counter", "i" -> "i", "count" -> "count"),
+      snippet("foreach", "foreach (var $item$ in $items$)\n{\n    $END$\n}", "Every item of a list", "item" -> "item", "items" -> "items"),
+      snippet("try", "try\n{\n    $END$\n}\ncatch (Exception error)\n{\n    Console.Error.WriteLine(error);\n}", "Catch an error"),
+      snippet("using", "using var $file$ = $open$;", "Closes at the end of the block", "file" -> "file", "open" -> "File.OpenRead(path)"),
+      snippet("switch", "$value$ switch\n{\n    $case$ => $result$,\n    _ => $other$\n}", "Switch expression", "value" -> "value", "case" -> "1", "result" -> "\"one\"", "other" -> "\"other\""),
+      snippet("fact", "[Fact]\npublic void $Works$()\n{\n    Assert.Equal($expected$, $actual$);\n}", "xUnit test", "Works" -> "Works", "expected" -> "expected", "actual" -> "actual"),
+      snippet("mapget", "app.MapGet(\"$path$\", () => $result$);", "Answer to GET", "path" -> "/users", "result" -> "Results.Ok()")),
+    Language.JavaScript -> script,
+    Language.TypeScript -> (script ++ Vector(
+      snippet("interface", "interface $Name$ {\n    $END$\n}", "TypeScript interface", "Name" -> "Name"),
+      snippet("type", "type $Name$ = $value$;", "TypeScript type", "Name" -> "Name", "value" -> "string"),
+      snippet("enum", "enum $Name$ {\n    $END$\n}", "TypeScript enum", "Name" -> "Name"))),
+    Language.Html -> Vector(
+      snippet("html5", "<!doctype html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n    <title>$Title$</title>\n</head>\n<body>\n    $END$\n</body>\n</html>", "New page", "Title" -> "Title"),
+      snippet("link", "<link rel=\"stylesheet\" href=\"$file$\">", "Style sheet", "file" -> "style.css"),
+      snippet("script", "<script type=\"module\" src=\"$file$\"></script>", "Script", "file" -> "main.js")),
+    Language.Css -> Vector(
+      snippet("media", "@media (max-width: $width$) {\n    $END$\n}", "For small screens", "width" -> "600px"),
+      snippet("flex", "display: flex;\nalign-items: $items$;\ngap: $gap$;", "Row of elements", "items" -> "center", "gap" -> "8px"),
+      snippet("grid", "display: grid;\ngrid-template-columns: repeat($columns$, 1fr);\ngap: $gap$;", "Grid", "columns" -> "3", "gap" -> "8px")),
+    Language.Json -> Vector.empty,
     Language.Python -> Vector(
       Completion("def", "def name():\n    ", "Python function"),
       Completion("class", "class Name:\n    ", "Python class"),
@@ -61,13 +105,14 @@ object CompletionEngine:
 
   def completions(language: Language, prefix: String): Vector[Completion] =
     val normalized = prefix.trim.toLowerCase
-    (byLanguage.getOrElse(language,Vector.empty) ++ common).filter(c => normalized.isEmpty || c.label.toLowerCase.startsWith(normalized))
+    (byLanguage.getOrElse(language,Vector.empty) ++ (if own(language) then Vector.empty else common)).filter(c => normalized.isEmpty || c.label.toLowerCase.startsWith(normalized))
       .distinctBy(_.label).sortBy(_.label)
 
   def predict(language: Language, beforeCaret: String): Option[String] =
     val line = beforeCaret.linesIterator.toSeq.lastOption.getOrElse("")
     val trimmed = line.trim
     if trimmed.isEmpty then None
+    else if own(language) then Option.when((language == Language.JavaScript || language == Language.TypeScript) && trimmed.startsWith("if ") && trimmed.endsWith(")"))(" {\n    \n}")
     else if trimmed.endsWith("{") then Some("\n    ")
     else if trimmed == "if" then Some(" condition {\n    \n}")
     else if trimmed.endsWith("System.out.") then Some("println(\"\");")
@@ -77,92 +122,10 @@ object CompletionEngine:
     else if trimmed.startsWith("fun ") && !trimmed.contains("{") then Some(" {\n    \n}")
     else None
 
-object ImportTools:
-  private val javaKotlinImport = "^\\s*import\\s+([a-zA-Z0-9_.]+)\\s*;?\\s*$".r
-
-  def organize(language: Language, code: String): String =
-    val lines = code.split("\\n", -1).toVector
-    val importIndexes = lines.indices.filter(i => isImport(language, lines(i)))
-    if importIndexes.isEmpty then code
-    else
-      val sorted = importIndexes.map(lines).distinct.sorted
-      val replacements = importIndexes.zipAll(sorted, -1, "")
-        .filter(_._1 >= 0).toMap
-      val kept = lines.indices.map(i => replacements.get(i) match
-        case Some(value) => value
-        case None => lines(i)
-      ).filterNot(line => line.isEmpty && importIndexes.exists(idx => lines(idx).isEmpty))
-      kept.mkString("\n")
-
-  def removeUnused(language: Language, code: String): String = language match
-    case Language.Java | Language.Kotlin =>
-      val lines = code.split("\\n", -1).toVector
-      val body = lines.filterNot(javaKotlinImport.matches).mkString("\n")
-      lines.filter {
-        case javaKotlinImport(path) if !path.endsWith(".*") && !path.startsWith("kotlin.") =>
-          val symbol = path.split('.').last
-          body.matches(s"(?s).*\\b${Regex.quote(symbol)}\\b.*")
-        case _ => true
-      }.mkString("\n")
-    case Language.Go =>
-      val lines = code.split("\\n", -1).toVector
-      val body = lines.filterNot(_.trim.startsWith("\"")).mkString("\n")
-      lines.filter { line =>
-        val trimmed = line.trim
-        if trimmed.matches("\"[a-z0-9_./-]+\"") then
-          val path = trimmed.stripPrefix("\"").stripSuffix("\"")
-          val symbol = path.split('/').last
-          body.contains(symbol + ".")
-        else true
-      }.mkString("\n")
-    case _ => code
-
-  def autoImport(language: Language, code: String): String = language match
-    case Language.Java =>
-      val required = Seq("java.util.List" -> "List<", "java.util.Optional" -> "Optional<", "java.time.Instant" -> "Instant.")
-      required.foldLeft(code)((current, item) =>
-        if current.contains(item._2) && !current.contains("import " + item._1) then addJavaLikeImport(current, item._1) else current
-      )
-    case Language.Kotlin =>
-      if code.contains("Instant.") && !code.contains("import java.time.Instant") then addJavaLikeImport(code, "java.time.Instant") else code
-    case Language.Cpp =>
-      val required = Seq("vector" -> "std::vector", "iostream" -> "std::cout")
-      required.foldLeft(code)((current, item) =>
-        if current.contains(item._2) && !current.contains(s"#include <${item._1}>") then s"#include <${item._1}>\n" + current else current
-      )
-    case Language.Go =>
-      val required = Seq("fmt" -> "fmt.", "net/http" -> "http.")
-      required.foldLeft(code)((current, item) =>
-        if current.contains(item._2) && !current.contains("\"" + item._1 + "\"") then addGoImport(current, item._1) else current
-      )
-    case Language.Swift | Language.Rust | Language.Python | Language.Text => code
-
-  private def isImport(language: Language, line: String): Boolean = language match
-    case Language.Java | Language.Kotlin | Language.Swift | Language.Rust => line.trim.startsWith("import ") || line.trim.startsWith("use ")
-    case Language.Text => false
-    case Language.Python => line.trim.startsWith("import ") || line.trim.startsWith("from ")
-    case Language.Cpp => line.trim.startsWith("#include")
-    case Language.Go => line.trim.startsWith("import ") || line.trim.matches("\"[a-z0-9_./-]+\"")
-
-  private def addJavaLikeImport(code: String, path: String): String =
-    val lines = code.split("\\n", -1).toVector
-    val index = lines.indexWhere(_.trim.startsWith("package ")) match
-      case -1 => 0
-      case value => value + 1
-    (lines.take(index) ++ Seq(s"import $path") ++ lines.drop(index)).mkString("\n")
-
-  private def addGoImport(code: String, path: String): String =
-    if code.contains("import (") then code.replaceFirst("import \\(\\n", s"import (\\n    \"$path\"\\n")
-    else if code.contains("import \"") then code.replaceFirst("import \"([^\"]+)\"", s"import (\\n    \"$path\"\\n    \"$$1\"\\n)")
-    else
-      val lines = code.split("\\n", -1).toVector
-      val index = lines.indexWhere(_.trim.startsWith("package ")) match
-        case -1 => 0
-        case value => value + 1
-      (lines.take(index) ++ Seq("", "import (", s"    \"$path\"", ")") ++ lines.drop(index)).mkString("\n")
-
 object DiagnosticsEngine:
-  def analyze(code: String): Vector[Diagnostic] =
+  def analyze(code: String): Vector[Diagnostic] = analyze(code, code)
+  /** Looks at brackets and quotes. `read` is the code without comments and strings when it is known. */
+  def analyze(code: String, read: String): Vector[Diagnostic] =
     val stack = mutable.Stack.empty[(Char, Int, Int)]
     val diagnostics = mutable.ArrayBuffer.empty[Diagnostic]
     val pairs = Map(')' -> '(', '}' -> '{', ']' -> '[')
@@ -173,7 +136,7 @@ object DiagnosticsEngine:
     var escaped = false
     var i = 0
     while i < code.length do
-      val char = code.charAt(i)
+      val char = read.charAt(i)
       column += 1
       if char == '\n' then
         if inString then

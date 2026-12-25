@@ -9,7 +9,8 @@ final class Launcher(requests: PluginTry, chosen: () => Option[Path]):
   def program: Option[Path] = chosen().orElse(requests.app).orElse(usual.find(Files.isRegularFile(_)))
   private def usual: Vector[Path] =
     if PlatformTools.mac then Vector(Path.of("/Applications"), Path.of(System.getProperty("user.home"), "Applications")).map(_.resolve("aivrelon.app/Contents/MacOS/aivrelon"))
-    else Option(System.getenv("LOCALAPPDATA")).toVector.map(Path.of(_, "aivrelon", "aivrelon.exe"))
+    else if PlatformTools.windows then Option(System.getenv("LOCALAPPDATA")).toVector.map(Path.of(_, "aivrelon", "aivrelon.exe"))
+    else Vector(Path.of("/opt/aivrelon/bin/aivrelon"), Path.of("/usr/bin/aivrelon"))
 
   def running(program: Path): Boolean =
     ProcessHandle.allProcesses().anyMatch(process => process.info().command().map(command => Try(Path.of(command) == program).getOrElse(false)).orElse(false))

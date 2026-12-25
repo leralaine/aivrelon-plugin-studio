@@ -219,7 +219,7 @@ class PortingTest extends munit.FunSuite:
       val name = Option(System.getenv("AIVRELON_REAL_AI")).getOrElse("")
       assume(name.nonEmpty, "Only on demand")
       val source = Porting.read(sample(dir.resolve("source")))
-      val result = Assistant.ask(forge.CliKind.valueOf(name), Assistant.prompt("Port this JetBrains plugin to aivrelon.", None, Vector.empty, None, Some(source)))
+      val result = Ai.ask(Ai.Program(forge.CliKind.valueOf(name)), Assistant.prompt("Port this JetBrains plugin to aivrelon.", None, Vector.empty, None, Some(source)), Secrets.system(java.util.prefs.Preferences.userRoot()))
         .fold(fail(_), _.result.get(9, java.util.concurrent.TimeUnit.MINUTES))
       assertEquals(result.exitCode, 0, result.combinedOutput)
       val answer = Assistant.parse(result.stdout, None).flatMap(Porting.merge(_, source)).fold(fail(_), identity)

@@ -74,7 +74,7 @@ final class PluginScript(command: Vector[String], dir: Path, answer: FiniteDurat
     try
       val builder = ProcessBuilder(command.asJava).directory(dir.toFile)
       val environment = builder.environment()
-      environment.put("PATH", PlatformTools.search.mkString(java.io.File.pathSeparator))
+      PlatformTools.putPath(environment, PlatformTools.search.mkString(java.io.File.pathSeparator))
       Seq("PYTHONUTF8", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE").foreach(environment.put(_, "1"))
       val process = builder.start()
       val wanted = synchronized {
