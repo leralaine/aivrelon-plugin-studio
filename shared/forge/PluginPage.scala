@@ -1,0 +1,228 @@
+package forge
+
+import java.nio.file.{Files, Path}
+import javafx.geometry.Pos
+import javafx.scene.Node
+import javafx.scene.control.*
+import javafx.scene.input.{KeyCombination, TransferMode}
+import javafx.scene.layout.*
+import javafx.stage.{DirectoryChooser, FileChooser, Window}
+import scala.util.{Failure, Success}
+
+/** Settings → Plugins: install, switch, inspect and remove. */
+/** `changed` receives the plugins every time they were read again.
+  * `trouble` tells why a script was switched off. `release` ends the script of a plugin whose folder is about to change; it is called in the background.
+  */
+final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, changed: Vector[InstalledPlugin] => Unit,
+                       trouble: String => Option[String], release: String => Unit):
+  import Ui.*
+  private val cards = VBox(8)
+  private var owner: () => Window = () => null
+
+  def build(window: () => Window): Node =
+    owner = window
+    val install = button("Install file…", "primary-button")(chooseFile())
+    val folder = button("Install folder…")(chooseFolder())
+    val open = button("Show folder")(showFolder())
+    val refresh = iconButton("Read the plugins folder again", "refresh")(reload())
+    val header = VBox(2, label("Plugins", "section-title"),
+      label("Add buttons, AI requests, snippets and themes. You can also drop an .aivplugin file or a plugin folder here.", "muted small wrap"))
+    val box = VBox(14, header, row(install, folder, open, space(), refresh), cards)
+    box.setOnDragOver(event =>
+      if event.getDragboard.hasFiles && event.getDragboard.getFiles.size == 1 then event.acceptTransferModes(TransferMode.COPY)
+      event.consume())
+    box.setOnDragDropped(event =>
+      val files = event.getDragboard.getFiles
+      val accepted = files.size == 1
+      event.setDropCompleted(accepted)
+      event.consume()
+      if accepted then
+        val path = files.get(0).toPath
+        javafx.application.Platform.runLater(() => prepare(path)))
+    InBackground(store.recover())(_ => reload())
+    box
+
+  def reload(): Unit = InBackground(store.list) {
+    case Success(plugins) =>
+      changed(plugins)
+      val conflicts = ActivePlugins.from(plugins).conflicts
+      cards.getChildren.setAll((if plugins.isEmpty then Vector(empty) else plugins.map(p => card(p, conflicts.getOrElse(p.folder, Vector.empty))))*)
+    case Failure(error) => cards.getChildren.setAll(label("Cannot read the plugins folder: " + InBackground.message(error), "danger-text wrap"))
+  }
+
+  private def empty: Node =
+    val box = VBox(4, label("No plugins yet", "row-title"), label("Installed plugins appear here.", "muted small"))
+    box.getStyleClass.add("card")
+    box
+
+  private def card(plugin: InstalledPlugin, conflicts: Vector[String]): Node =
+    val remove = button("Remove", "danger-button")(askRemove(plugin))
+    val box = plugin.manifest match
+      case None =>
+        val problems = plugin.state match
+          case PluginState.Broken(found) => found
+          case _ => Vector.empty
+        VBox(6, row(label(plugin.folder, "row-title"), space(), label("Not working", "danger-text small"), remove),
+          label(PluginPage.problems(problems), "small wrap danger-text"))
+      case Some(manifest) =>
+        val title = VBox(2, label(manifest.name, "row-title"),
+          label(PluginPage.details(manifest), "muted small"))
+        val switch: Node = plugin.state match
+          case PluginState.NeedsApproval => button("Review and turn on…")(approve(plugin, manifest))
+          case state =>
+            val check = CheckBox("On")
+            check.setSelected(state == PluginState.On)
+            check.setAccessibleText(manifest.name + " is on")
+            check.setOnAction(_ =>
+              store.turn(manifest.id, check.isSelected)
+              status(manifest.name + (if check.isSelected then " is on" else " is off"))
+              reload())
+            check
+        val text = Vector(manifest.description).filter(_.nonEmpty).map(label(_, "small wrap"))
+        val notes = Vector(PluginPage.abilities(manifest)).filter(_.nonEmpty) ++ PluginPage.commands(manifest)
+        val warnings = conflicts ++ trouble(manifest.id).map("Switched off after a problem. " + _)
+        VBox(((row(title, space(), switch, remove) +: text) ++ notes.map(label(_, "muted small wrap")) ++ warnings.map(label(_, "small wrap danger-text")))*)
+    box.setSpacing(6)
+    box.getStyleClass.add("card")
+    box
+
+  private def chooseFile(): Unit =
+    val chooser = FileChooser()
+    chooser.setTitle("Choose a plugin")
+    chooser.getExtensionFilters.add(FileChooser.ExtensionFilter("aivrelon plugin", "*.aivplugin", "*.zip"))
+    Option(chooser.showOpenDialog(owner())).foreach(file => prepare(file.toPath))
+
+  private def chooseFolder(): Unit =
+    val chooser = DirectoryChooser()
+    chooser.setTitle("Choose a folder with plugin.json")
+    Option(chooser.showDialog(owner())).foreach(folder => prepare(folder.toPath))
+
+  private def showFolder(): Unit =
+    InBackground {
+      Files.createDirectories(store.root)
+      val program = if PlatformTools.mac then "/usr/bin/open" else if PlatformTools.windows then "explorer.exe" else "xdg-open"
+      ProcessBuilder(program, store.root.toString).start()
+    } {
+      case Failure(error) => ui.error("Cannot open the plugins folder", store.root.toString + "\n" + InBackground.message(error), owner())
+      case _ => ()
+    }
+
+  private[forge] def prepare(source: Path): Unit =
+    status("Checking " + source.getFileName)
+    InBackground(store.prepare(source)) {
+      case Failure(error: PluginError) =>
+        status("Plugin was not installed")
+        ui.error("This plugin has mistakes", PluginPage.problems(error.problems), owner())
+      case Failure(error) =>
+        status("Plugin was not installed")
+        ui.error("Cannot read this plugin", InBackground.message(error), owner())
+      case Success(plugin) => ask(plugin)
+    }
+
+  private var trying = false
+  /** Plugin Studio wants to see a plugin at work. The first time and for new permissions the user is asked; later versions replace it quietly. */
+  def tryOut(source: Path): Unit =
+    InBackground {
+      val plugin = store.prepare(source)
+      val quiet = store.agreed(plugin.manifest) && plugin.replaces.nonEmpty
+      if quiet then
+        release(plugin.manifest.id)
+        store.install(plugin)
+      (plugin, quiet)
+    } {
+      case Success((plugin, true)) =>
+        status(plugin.manifest.name + " updated from Plugin Studio")
+        reload()
+      case Success((plugin, false)) =>
+        // One question at a time, however often the author saves.
+        if trying then InBackground(store.discard(plugin))(_ => ())
+        else
+          trying = true
+          try ask(plugin) finally trying = false
+      case Failure(error) => status("Plugin Studio: " + InBackground.message(error).linesIterator.nextOption().getOrElse("the plugin cannot be read"))
+        reload()
+    }
+
+  private def ask(plugin: PreparedPlugin): Unit =
+    val manifest = plugin.manifest
+    val headline = plugin.replaces match
+      case None => s"Install ${manifest.name} ${manifest.version}?"
+      case Some(old) if old.version == manifest.version => s"Install ${manifest.name} ${manifest.version} again?"
+      case Some(old) => s"Replace ${manifest.name} ${old.version} with ${manifest.version}?"
+    val agreed = consent(headline, manifest, if plugin.replaces.isEmpty then "Install" else "Replace")
+    InBackground {
+      if agreed then
+        release(manifest.id)
+        store.install(plugin)
+      else store.discard(plugin)
+    } {
+      case Failure(error) =>
+        status("Plugin was not installed")
+        ui.error("Cannot install " + manifest.name, InBackground.message(error), owner())
+        reload()
+      case Success(_) =>
+        status(if agreed then manifest.name + " installed" else "Plugin was not installed")
+        reload()
+    }
+
+  private def approve(plugin: InstalledPlugin, shown: PluginManifest): Unit =
+    // Read again, so the answer is about what is on disk now.
+    InBackground(PluginManifest.read(plugin.dir)) {
+      case Success(Right(manifest)) if manifest.id == shown.id =>
+        if consent(s"Turn on ${manifest.name} ${manifest.version}?", manifest, "Turn on") then
+          store.approve(manifest)
+          status(manifest.name + " is on")
+        reload()
+      case _ => reload()
+    }
+
+  private def consent(headline: String, manifest: PluginManifest, action: String): Boolean =
+    val lines = Vector(label(PluginPage.details(manifest), "muted small")) ++
+      Vector(manifest.description).filter(_.nonEmpty).map(label(_, "wrap soft")) ++
+      Vector(label(PluginPage.consentText(manifest), "wrap soft")) ++
+      PluginPage.warning(manifest).map(label(_, "wrap danger-text"))
+    val ok = ButtonType(action, ButtonBar.ButtonData.OK_DONE)
+    val dialog = ui.dialog("Plugin", headline, VBox(10, lines*), 480, owner(), ButtonType.CANCEL, ok)
+    dialog.showAndWait().orElse(ButtonType.CANCEL) == ok
+
+  private def askRemove(plugin: InstalledPlugin): Unit =
+    val name = plugin.manifest.fold(plugin.folder)(_.name)
+    if ui.confirm(s"Remove $name?", "The plugin folder will be deleted from this computer:\n" + plugin.dir, "Remove", owner(), danger = true) then
+      InBackground {
+        release(plugin.folder)
+        store.remove(plugin)
+      } { result =>
+        result.failed.foreach(error => ui.error("Cannot remove " + name, InBackground.message(error), owner()))
+        if result.isSuccess then status(name + " removed")
+        reload()
+      }
+
+object PluginPage:
+  def details(manifest: PluginManifest): String =
+    (Vector(manifest.level.title, "version " + manifest.version) ++ Vector(manifest.author).filter(_.nonEmpty).map("by " + _)).mkString(" · ")
+
+  def abilities(manifest: PluginManifest): String =
+    def count(size: Int, one: String) = Option.when(size > 0)(s"$size $one${if size == 1 then "" else "s"}")
+    val parts = count(manifest.commands.size, "command") ++ count(manifest.snippets.size, "snippet") ++ count(manifest.themes.size, "theme")
+    (parts.toVector ++ ordered(manifest).map(_.meaning)).mkString(" · ")
+
+  def commands(manifest: PluginManifest): Option[String] = Option.when(manifest.commands.nonEmpty)(
+    manifest.commands.map(c => c.title + c.shortcut.fold("")(keys => s" (${KeyCombination.valueOf(keys).getDisplayText})")).mkString("Commands: ", ", ", ""))
+
+  def consentText(manifest: PluginManifest): String =
+    val programs = manifest.commands.collect { case PluginCommand(_, title, _, _, PluginAction.Run(command)) => s"   $title: ${command.mkString(" ")}" }
+    val permissions = ordered(manifest)
+    if permissions.isEmpty then "It asks for no permissions."
+    else "It will be able to:\n" + permissions.map(permission =>
+      "•  " + permission.meaning + (if permission == PluginPermission.Run && programs.nonEmpty then programs.mkString("\n", "\n", "") else "")).mkString("\n")
+
+  def warning(manifest: PluginManifest): Option[String] = manifest.level match
+    case PluginLevel.Simple => None
+    case PluginLevel.Script => Some("This plugin runs its own script with your user rights. aivrelon cannot limit what the script does outside the editor. Continue only if you trust the author.")
+    case PluginLevel.FullAccess => Some("This plugin runs inside aivrelon and can do anything that aivrelon can. Continue only if you trust the author.")
+
+  def problems(found: Vector[PluginProblem]): String =
+    val shown = found.take(12).map("•  " + _)
+    (if found.size > 12 then shown :+ s"…and ${found.size - 12} more" else shown).mkString("\n")
+
+  private def ordered(manifest: PluginManifest): Vector[PluginPermission] = PluginPermission.values.filter(manifest.permissions).toVector

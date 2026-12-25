@@ -1,0 +1,47 @@
+{
+  "id": "everyday-kit",
+  "name": "Everyday kit",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "A note for later, the history of a file, two snippets and a calm dark theme.",
+  "commands": [
+    {
+      "id": "todo",
+      "title": "Add a note",
+      "show": ["editor-menu", "toolbar", "search"],
+      "shortcut": "Shortcut+Shift+T",
+      "insert": "// TODO: ${input:What should be done later?}\n"
+    },
+    {
+      "id": "history",
+      "title": "File history",
+      "show": ["sidebar", "search"],
+      "run": ["git", "log", "--oneline", "-20", "--", "${file}"]
+    }
+  ],
+  "snippets": [
+    {
+      "name": "readfile",
+      "languages": ["Python"],
+      "text": "with open(\"file.txt\", encoding=\"utf-8\") as file:\n    text = file.read()"
+    },
+    {
+      "name": "readfile",
+      "languages": ["Java"],
+      "text": "String text = java.nio.file.Files.readString(java.nio.file.Path.of(\"file.txt\"));"
+    }
+  ],
+  "themes": [
+    {
+      "id": "quiet-mint",
+      "name": "Quiet mint",
+      "base": "dark",
+      "background": "#101a18",
+      "panel": "#172522",
+      "text": "#e3f0ec",
+      "muted": "#9db5ae",
+      "accent": "#6fd3b2",
+      "codeBackground": "#0c1413"
+    }
+  ]
+}

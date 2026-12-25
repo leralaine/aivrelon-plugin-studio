@@ -1,0 +1,10 @@
+examples/everyday-kit/plugin.json
+examples/explain-simply/plugin.json
+examples/tidy-text/main.js
+examples/tidy-text/plugin.json
+examples/todo-list/main.py
+examples/todo-list/plugin.json
+kit/AGENTS.md
+kit/CLAUDE.md
+kit/plugin.json
+kit/plugin.schema.json

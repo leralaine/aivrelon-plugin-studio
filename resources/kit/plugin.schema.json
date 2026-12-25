@@ -1,0 +1,405 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "aivrelon plugin",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "version",
+    "api"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "maxLength": 4000,
+      "pattern": "\\S",
+      "description": "Lets editors check the file while you type: \"./plugin.schema.json\"."
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 4000,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$",
+      "description": "Unique name. Lowercase Latin letters, digits and hyphens, up to 64."
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 60,
+      "pattern": "\\S",
+      "description": "What the user sees."
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 4000,
+      "pattern": "^\\d{1,6}\\.\\d{1,6}\\.\\d{1,6}$",
+      "description": "Three numbers: \"1.0.0\"."
+    },
+    "api": {
+      "const": 1,
+      "description": "Always 1."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "\\S",
+      "description": "One sentence about what the plugin does."
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "\\S",
+      "description": "Who made it."
+    },
+    "commands": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$",
+            "description": "Unique in this plugin. Lowercase Latin letters, digits and hyphens."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 60,
+            "pattern": "\\S",
+            "description": "What the user sees."
+          },
+          "show": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "enum": [
+                "editor-menu",
+                "toolbar",
+                "sidebar",
+                "ai-panel",
+                "search"
+              ]
+            },
+            "description": "Where the command appears. Without it, only in search."
+          },
+          "shortcut": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "\\S",
+            "description": "Keys joined with +, including Shortcut, Ctrl or Alt: \"Shortcut+Shift+E\". Shortcut is Command on Mac and Ctrl on Windows."
+          },
+          "ask": {
+            "type": "string",
+            "maxLength": 20000,
+            "pattern": "\\S",
+            "description": "Text to send to the user's AI. Placeholders work."
+          },
+          "insert": {
+            "type": "string",
+            "maxLength": 20000,
+            "pattern": "\\S",
+            "description": "Text that replaces the selection. Placeholders work."
+          },
+          "run": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "string"
+            },
+            "description": "A program and its arguments, one per item, without a shell. Placeholders work in arguments only."
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "ask",
+                "insert"
+              ]
+            },
+            {
+              "required": [
+                "ask",
+                "run"
+              ]
+            },
+            {
+              "required": [
+                "insert",
+                "run"
+              ]
+            }
+          ]
+        }
+      },
+      "description": "Buttons, menu items and shortcuts."
+    },
+    "snippets": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "text"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 60,
+            "pattern": "\\S",
+            "description": "The name to type. Use letters and digits only."
+          },
+          "languages": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "enum": [
+                "Swift",
+                "C++",
+                "Java",
+                "Kotlin",
+                "Go",
+                "Rust",
+                "Python",
+                "Text"
+              ]
+            },
+            "description": "Languages where it is offered. Without it, all."
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "pattern": "\\S",
+            "description": "The code. Placeholders do not work here."
+          }
+        }
+      },
+      "description": "Pieces of code."
+    },
+    "themes": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "base",
+          "background",
+          "panel",
+          "text",
+          "muted",
+          "accent",
+          "codeBackground"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "\\S",
+            "description": "Unique in this plugin."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "\\S",
+            "description": "What the user sees."
+          },
+          "base": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "\\S",
+            "enum": [
+              "dark",
+              "light"
+            ],
+            "description": "The kind of theme."
+          },
+          "background": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Window background, #RRGGBB."
+          },
+          "panel": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Panels."
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Main text."
+          },
+          "muted": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Secondary text."
+          },
+          "accent": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Buttons and highlights."
+          },
+          "codeBackground": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Editor background."
+          }
+        }
+      },
+      "description": "Colour themes."
+    },
+    "main": {
+      "type": "string",
+      "maxLength": 4000,
+      "pattern": "\\S",
+      "description": "Script file in the plugin folder."
+    },
+    "runtime": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "string"
+      },
+      "description": "Program that runs \"main\". Needed for files other than .py, .js, .mjs, .cjs, .rb and .sh."
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "enum": [
+          "opened",
+          "changed",
+          "saved",
+          "selection"
+        ]
+      },
+      "description": "What the script wants to hear about."
+    },
+    "permissions": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "enum": [
+          "files.read",
+          "files.write",
+          "run",
+          "ai",
+          "full"
+        ]
+      },
+      "description": "What the script may do through aivrelon. Simple commands need none."
+    },
+    "icon": {
+      "type": "string",
+      "maxLength": 4000,
+      "pattern": "\\S",
+      "description": "Picture for the buttons, PNG or JPG in the plugin folder."
+    },
+    "jar": {
+      "type": "string",
+      "maxLength": 4000,
+      "pattern": "\\S",
+      "description": "Full access. Does not run yet."
+    },
+    "class": {
+      "type": "string",
+      "maxLength": 4000,
+      "pattern": "\\S",
+      "description": "Full access: the class to start. Does not run yet."
+    }
+  },
+  "dependencies": {
+    "runtime": [
+      "main"
+    ],
+    "events": [
+      "main"
+    ],
+    "jar": [
+      "class"
+    ],
+    "class": [
+      "jar"
+    ]
+  },
+  "not": {
+    "required": [
+      "main",
+      "jar"
+    ]
+  },
+  "anyOf": [
+    {
+      "required": [
+        "commands"
+      ]
+    },
+    {
+      "required": [
+        "snippets"
+      ]
+    },
+    {
+      "required": [
+        "themes"
+      ]
+    },
+    {
+      "required": [
+        "main"
+      ]
+    },
+    {
+      "required": [
+        "jar"
+      ]
+    }
+  ],
+  "if": {
+    "not": {
+      "required": [
+        "main"
+      ]
+    }
+  },
+  "then": {
+    "properties": {
+      "commands": {
+        "items": {
+          "anyOf": [
+            {
+              "required": [
+                "ask"
+              ]
+            },
+            {
+              "required": [
+                "insert"
+              ]
+            },
+            {
+              "required": [
+                "run"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

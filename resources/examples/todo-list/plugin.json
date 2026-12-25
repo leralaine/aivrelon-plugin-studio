@@ -1,0 +1,13 @@
+{
+  "id": "todo-list",
+  "name": "Todo list",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "A panel with every TODO of the open file. Click one to go to its line.",
+  "main": "main.py",
+  "events": ["opened", "changed", "saved"],
+  "permissions": ["files.read"],
+  "commands": [
+    { "id": "show", "title": "Show the todo list", "show": ["editor-menu", "search"] }
+  ]
+}

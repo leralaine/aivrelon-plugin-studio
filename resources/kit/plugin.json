@@ -1,0 +1,16 @@
+{
+  "$schema": "./plugin.schema.json",
+  "id": "my-plugin",
+  "name": "My plugin",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Says what the selected code does.",
+  "commands": [
+    {
+      "id": "explain",
+      "title": "What does this do?",
+      "show": ["editor-menu", "ai-panel", "search"],
+      "ask": "Explain in two short sentences what this ${language} code does:\n${selection}"
+    }
+  ]
+}
