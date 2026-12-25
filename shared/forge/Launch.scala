@@ -68,7 +68,10 @@ object InPlace:
   private def above(folder: Path, root: Path, files: String*): Option[Path] =
     Iterator.iterate(folder)(_.getParent).takeWhile(at => at != null && at.startsWith(root)).find(at => files.exists(name => Files.isRegularFile(at.resolve(name))))
   /** The folder and the commands. */
-  def of(file: SourceFile, path: Path, root: Path): Option[(Path, Vector[Vector[String]])] = file.language match
+  def of(file: SourceFile, path: Path, root: Path, files: Vector[(SourceFile, Path)] = Vector.empty): Option[(Path, Vector[Vector[String]])] =
+    known(file, path, root).orElse(together(file, path, root, files))
+
+  private def known(file: SourceFile, path: Path, root: Path): Option[(Path, Vector[Vector[String]])] = file.language match
     case Language.Python =>
       val home = Iterator.iterate(path.getParent)(_.getParent).takeWhile(at => at != null && at.startsWith(root)).find(at => Files.isDirectory(at.resolve(".venv"))).getOrElse(root)
       Some(home -> Vector(Vector(PythonHome.of(home), "-u", home.relativize(path).toString)))
@@ -84,8 +87,28 @@ object InPlace:
         val wrapper = above(at, root, if PlatformTools.windows then "gradlew.bat" else "gradlew").map(_.resolve(if PlatformTools.windows then "gradlew.bat" else "gradlew").toString)
         // The wrapper of a downloaded project may have lost its right to run.
         at -> Vector(wrapper.fold(Vector("gradle"))(script => if PlatformTools.windows then Vector(script) else Vector("sh", script)) ++ Vector("--console=plain", "run"))
-      }
+      }.orElse(above(path.getParent, root, "pom.xml").map(at => at -> Vector(Vector("mvn", "-q", "compile", "exec:java", "-Dexec.mainClass=" + JvmMain.name(file)))))
     case _ => None
+
+  /** A program of several files without a build tool: everything of its language is compiled together. */
+  private def together(file: SourceFile, path: Path, root: Path, files: Vector[(SourceFile, Path)]): Option[(Path, Vector[Vector[String]])] =
+    val same = files.filter((other, at) => other.language == file.language && at.startsWith(root))
+    // The other programs of C++ have a main of their own.
+    val needed = if file.language == Language.Cpp then same.filter((other, at) => at.getParent == path.getParent && (at == path || !EntryPoint.runnable(other))) else same
+    val sources = needed.map((_, at) => root.relativize(at).toString).filterNot(name => name.endsWith(".h") || name.endsWith(".hpp") || name.endsWith(".kts")).sorted
+    def built = Files.createTempDirectory("aivrelon-build-")
+    Option.when(sources.size > 1)(file.language).collect {
+      case Language.Java =>
+        val out = built
+        Vector(Vector("javac", "-d", out.toString) ++ sources, Vector("java", "-cp", out.toString, JvmMain.name(file)))
+      case Language.Kotlin =>
+        val jar = built.resolve("program.jar").toString
+        Vector(Vector("kotlinc") ++ sources ++ Vector("-include-runtime", "-d", jar), Vector("java", "-cp", jar, JvmMain.name(file)))
+      case Language.Scala => Vector(Vector(ScalaHome.name, "run") ++ sources ++ Vector("--main-class", JvmMain.name(file), "--server=false"))
+      case Language.Cpp =>
+        val program = built.resolve(if PlatformTools.windows then "program.exe" else "program").toString
+        Vector(Vector("c++", "-std=c++17") ++ sources ++ Vector("-o", program), Vector(program))
+    }.map(root -> _)
 
 enum Gate(val title: String):
   case Started extends Gate("No wait")
