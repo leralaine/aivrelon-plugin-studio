@@ -140,11 +140,28 @@ object CompletionEngine:
     Language.Python -> Vector(snippet("main", "if __name__ == \"__main__\":\n    $END$", "Start of a program")),
     Language.Go -> Vector(snippet("main", "func main() {\n    $END$\n}", "func main")))
 
+  /** How well a name fits what was typed, the lower the better: its beginning, the first letters of its parts
+    * ("CV" for ContentView), or a piece from the middle. None when it does not fit.
+    */
+  def rank(name: String, typed: String): Option[Int] =
+    if typed.isEmpty then Some(1)
+    else if name == typed then Some(0)
+    else if name.startsWith(typed) then Some(1)
+    else if name.regionMatches(true, 0, typed, 0, typed.length) then Some(2)
+    else if typed.length < 2 then None
+    else if humps(name, typed, 0, 0) then Some(3)
+    else Option.when(name.toLowerCase.contains(typed.toLowerCase))(4)
+  private def humps(name: String, typed: String, at: Int, done: Int): Boolean =
+    done == typed.length || {
+      def starts(i: Int) = i == 0 || name(i).isUpper && !name(i - 1).isUpper || name(i - 1) == '_' || name(i - 1) == ' '
+      // Either the next letter of this part, or the first letter of a later one. The first letter typed begins the name.
+      (at until name.length).exists(i => name(i).toLower == typed(done).toLower && (if done == 0 then i == 0 else i == at || starts(i)) && humps(name, typed, i + 1, done + 1))
+    }
   private val identifier = "[A-Za-z_][A-Za-z0-9_]{2,}".r
   /** Names that the file already uses and that fit what is being typed, the word under the cursor left out. */
   def words(code: String, typed: String, caret: Int): Vector[Completion] =
     if typed.length < 2 then Vector.empty
-    else identifier.findAllMatchIn(code).filterNot(found => found.start < caret && found.end >= caret).map(_.matched).filter(word => word != typed && CompletionList.rank(word, typed).nonEmpty)
+    else identifier.findAllMatchIn(code).filterNot(found => found.start < caret && found.end >= caret).map(_.matched).filter(word => word != typed && rank(word, typed).nonEmpty)
       .take(2000).toVector.distinct.take(30).map(word => Completion(word, word, "in this file"))
 
   /** Nothing is offered by itself inside a comment or a string. `before` is the line up to the cursor. */
