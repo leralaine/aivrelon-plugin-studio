@@ -133,7 +133,7 @@ object ThemeContract:
     val cleaned = JsonContracts.lastObject(json) match
       case Left(reason) => return Left(reason)
       case Right(value) => value
-    val entry = """"((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""".r
+    val entry = """"([^"\\]*+(?:\\.[^"\\]*+)*+)"\s*:\s*"([^"\\]*+(?:\\.[^"\\]*+)*+)"""".r
     def unescape(value: String): Either[String, String] =
       val result = new StringBuilder
       var index = 0

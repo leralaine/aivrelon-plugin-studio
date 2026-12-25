@@ -8,7 +8,7 @@ import scala.util.{Try, Using}
 import scala.util.control.NonFatal
 
 object EntryPoint:
-  private val noise = """(?s)/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""".r
+  private val noise = """(?s)/\*.*?\*/|//[^\n]*|"[^"\\]*+(?:\\.[^"\\]*+)*+"|'[^'\\]*+(?:\\.[^'\\]*+)*+'""".r
   def runnable(f: SourceFile): Boolean =
     val raw = f.code
     val text = noise.replaceAllIn(raw, " ")

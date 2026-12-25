@@ -356,7 +356,7 @@ object JetBrainsTemplates:
 
   /** "text" in quotes is a value; anything else is a function of IntelliJ. */
   private def literal(expression: String): Option[String] =
-    "^\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*$".r.findFirstMatchIn(expression).map(_.group(1).replace("\\\"", "\"").replace("\\\\", "\\"))
+    "^\\s*\"([^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+)\"\\s*$".r.findFirstMatchIn(expression).map(_.group(1).replace("\\\"", "\"").replace("\\\\", "\\"))
 
 /** External tools: a program with arguments. */
 object JetBrainsTools:
