@@ -6,7 +6,7 @@ You get the source code of a plugin for IntelliJ IDEA or another JetBrains IDE. 
 
 1. Read `plugin.xml` first: it lists the actions, tool windows and other parts. Then read the classes it names.
 2. Decide for every part whether it can be done here. Port what can be done completely. Leave out the rest: no empty commands, no buttons that say "not supported".
-3. Choose the simplest level for the whole plugin: Simple, then Script, then Full access. Text that is changed by a rule needs a script. A question to an AI or fixed text needs only `plugin.json`.
+3. Choose the simplest level for the whole plugin: Simple, then Script, then Full access. Text that is changed by a rule needs a script. A question to an AI or fixed text needs only `plugin.json`. An action that reads and changes text is never a reason for full access, even when the original works with offsets: if it needs whole lines around the selection, find the selection in `text`, and when it is there more than once, change only the selected part.
 4. Keep the behaviour: what happens without a selection, with several lines, with empty text, with letters outside Latin. Keep the names of the actions in English as the original has them.
 5. In your answer say in plain words what was ported and list by name what was left out and why.
 6. If nothing useful can be ported, write no files at all and explain why.
