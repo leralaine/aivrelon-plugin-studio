@@ -691,6 +691,6 @@ object StudioWindow:
   /** The look of aivrelon plus a few rules of Studio. Windows has no Menlo. */
   def styles: Vector[String] = Vector("/styles.css", "/studio.css").map { name =>
     val css = String(getClass.getResourceAsStream(name).readAllBytes(), "UTF-8")
-    val fitting = if PlatformTools.windows then css.replace("\"Menlo\"", "\"Consolas\"") else css
+    val fitting = if PlatformTools.windows then css.replace("\"Menlo\"", "\"Consolas\"") else if PlatformTools.linux then css.replace("\"Menlo\"", "\"Monospaced\"") else css
     "data:text/css;charset=UTF-8;base64," + java.util.Base64.getEncoder.encodeToString(fitting.getBytes("UTF-8"))
   }

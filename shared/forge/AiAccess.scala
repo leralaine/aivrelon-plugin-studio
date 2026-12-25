@@ -61,12 +61,17 @@ final class AiAccess(val prefs: Preferences):
 object PlatformTools:
   val windows = System.getProperty("os.name").startsWith("Windows")
   val mac = System.getProperty("os.name").startsWith("Mac")
+  val linux = !windows && !mac
+  /** Where Linux puts programs that a desktop session does not always have in its PATH. */
+  private def linuxFolders: Vector[String] = if !linux then Vector.empty
+    else Vector(".local/bin", ".npm-global/bin", "go/bin").map(sys.props("user.home") + "/" + _) :+ "/usr/local/go/bin"
   def executableNames(name: String): Seq[String] =
     if windows && !name.toLowerCase.endsWith(".exe") then Seq(name+".exe",name) else Seq(name)
   val search = (Option(System.getenv("PATH")).getOrElse("").split(java.io.File.pathSeparator).toVector ++
     (if windows then Vector.empty else Vector("/opt/homebrew/bin","/usr/local/bin","/usr/bin","/bin",
       sys.props("user.home") + "/.cargo/bin",sys.props("user.home") + "/.sdkman/candidates/kotlin/current/bin",
       "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin","/usr/local/share/dotnet","/usr/share/dotnet",sys.props("user.home") + "/.dotnet")) ++
+    linuxFolders ++
     Vector(sys.props("user.home") + java.io.File.separator + ".dotnet" + java.io.File.separator + "tools")).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
   /** A tool that a service starts. In Windows npm and its relatives are .cmd files beside a script for other systems. */
   def program(name: String): Option[String] =
