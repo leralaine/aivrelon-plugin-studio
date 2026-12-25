@@ -185,7 +185,8 @@
 .launch-target { -fx-min-width: 145px; -fx-pref-width: 155px; -fx-max-width: 155px; }
 
 .file-tree { -fx-padding: 7px 8px; }
-.file-icon { -fx-font-size: 0.82em; -fx-font-weight: bold; -fx-text-fill: #23284a; -fx-background-radius: 4px; -fx-alignment: center; -fx-min-width: 16px; -fx-min-height: 16px; -fx-pref-width: 16px; -fx-pref-height: 16px; }
+.file-icon .label { -fx-font-size: 0.72em; -fx-font-weight: bold; -fx-text-fill: #23284a; }
+.file-icon { -fx-background-radius: 4px; -fx-alignment: center; -fx-min-width: 16px; -fx-min-height: 16px; -fx-pref-width: 16px; -fx-pref-height: 16px; }
 .outline-toggle { -fx-background-color: transparent; -fx-background-radius: 0; -fx-border-color: -forge-border transparent transparent transparent; -fx-border-radius: 0; -fx-alignment: center-left; -fx-padding: 6px 16px; }
 .related-file { -fx-background-color: transparent; -fx-border-color: transparent; -fx-alignment: center-left; -fx-graphic-text-gap: 9px; -fx-padding: 3px 10px; -fx-min-height: 26px; }
 .side-content .related-file { -fx-padding: 3px 26px; }
