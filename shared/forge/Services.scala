@@ -1,0 +1,311 @@
+package forge
+
+import java.io.File
+import java.nio.file.{Files, Path, Paths}
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, ExecutorService, Executors, TimeUnit}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
+import scala.collection.mutable
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+import scala.util.*
+
+enum CliKind(val displayName: String, val executableName: String):
+  case ChatGPT extends CliKind("ChatGPT", "codex")
+  case Kimi extends CliKind("Kimi", "kimi")
+  case Claude extends CliKind("Claude", "claude")
+
+  def versionCommand(executable: String): Seq[String] = Seq(executable, "--version")
+  def promptCommand(executable: String, prompt: String): Seq[String] = this match
+    case CliKind.ChatGPT =>
+      Seq(executable, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
+        "--sandbox", "read-only", "--no-subagents", "--no-read-memories", "--web-search", "disabled",
+        "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--color", "never", "-")
+    case CliKind.Kimi => Seq(executable, "--plan", "--prompt", prompt, "--output-format", "text")
+    case CliKind.Claude => Seq(executable, "--print", prompt, "--output-format", "text", "--permission-mode", "plan", "--tools", "")
+
+object CliLocator:
+  private val cache = new ConcurrentHashMap[CliKind, Option[String]]()
+
+  def findExecutable(
+      kind: CliKind,
+      pathValue: String,
+      userHome: String,
+      executable: String => Boolean
+  ): Option[String] =
+    val pathCandidates = pathValue.split(File.pathSeparator).toSeq.filter(_.nonEmpty)
+      .flatMap(dir => PlatformTools.executableNames(kind.executableName).map(n => Paths.get(dir,n).toString))
+    val standardCandidates = kind match
+      case CliKind.ChatGPT =>
+        val bundled = "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+        Seq("/Applications/" + bundled, Paths.get(userHome, "Applications", bundled).toString,
+          "/Applications/Codex.app/Contents/Resources/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
+          Paths.get(userHome, ".local", "bin", "codex").toString)
+      case CliKind.Kimi => Seq(Paths.get(userHome, ".kimi-code", "bin", kind.executableName).toString)
+      case CliKind.Claude => Seq(Paths.get(userHome, ".local", "bin", kind.executableName).toString)
+    (pathCandidates ++ standardCandidates).distinct.find(executable)
+
+  def locate(kind: CliKind, refresh: Boolean = false): Option[String] =
+    if refresh then cache.remove(kind)
+    cache.computeIfAbsent(kind, _ => findExecutable(
+      kind,
+      Option(System.getenv("PATH")).getOrElse(""),
+      sys.props("user.home"),
+      path => Files.isExecutable(Paths.get(path))
+    ))
+
+case class CliResult(
+    exitCode: Int,
+    stdout: String,
+    stderr: String,
+    timedOut: Boolean,
+    cancelled: Boolean
+):
+  def combinedOutput: String = Seq(stdout.trim, stderr.trim).filter(_.nonEmpty).mkString("\n")
+
+final class CliExecution(val process: Process, val result: CompletableFuture[CliResult], cancelledFlag: AtomicBoolean) extends AiRequest:
+  def isCancelled: Boolean = cancelledFlag.get()
+  def cancel(): Unit =
+    cancelledFlag.set(true)
+    process.destroy()
+    val pause = new Thread(() =>
+      Thread.sleep(250)
+      if process.isAlive then process.destroyForcibly()
+    )
+    pause.setDaemon(true)
+    pause.start()
+
+object CliRunner:
+  private val executor: ExecutorService = Executors.newCachedThreadPool(r =>
+    val thread = new Thread(r, "forge-cli")
+    thread.setDaemon(true)
+    thread
+  )
+
+  def prompt(kind: CliKind, executable: String, text: String): CliExecution =
+    val command = kind.promptCommand(executable, text)
+    locally:
+      val directory = Files.createTempDirectory("aivrelon-chat-")
+      try
+        val task = start(command, directory, input = Some(if kind == CliKind.ChatGPT then text else ""))
+        task.result.whenComplete((_, _) => { Try(Files.deleteIfExists(directory)); () })
+        task
+      catch case error: Exception =>
+        Try(Files.deleteIfExists(directory))
+        throw error
+
+  def start(
+      command: Seq[String],
+      workingDirectory: Path,
+      timeout: Duration = 120.seconds,
+      environment: Map[String, String] = Map.empty,
+      input: Option[String] = None,
+      onLine: Option[String => Unit] = None
+  ): CliExecution =
+    val builder = new ProcessBuilder(command.asJava)
+    builder.directory(workingDirectory.toFile)
+    builder.environment().putAll(environment.asJava)
+    val process = builder.start()
+    input.foreach(text => CompletableFuture.runAsync(() =>
+      val stream = process.getOutputStream
+      try stream.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      finally stream.close()
+    , executor))
+    val cancelled = AtomicBoolean(false)
+    val stdout = CompletableFuture.supplyAsync(() => onLine match
+      case None => String(process.getInputStream.readAllBytes())
+      case Some(receive) =>
+        val reader = process.inputReader(java.nio.charset.StandardCharsets.UTF_8)
+        Iterator.continually(reader.readLine()).takeWhile(_ != null).tapEach(receive).mkString("\n")
+    , executor)
+    val stderr = CompletableFuture.supplyAsync(() => String(process.getErrorStream.readAllBytes()), executor)
+    val result = CompletableFuture.supplyAsync(() =>
+      val completed = process.waitFor(timeout.toMillis, TimeUnit.MILLISECONDS)
+      if !completed then process.destroyForcibly()
+      if !completed then process.waitFor(2, TimeUnit.SECONDS)
+      val out = Try(stdout.get(3, TimeUnit.SECONDS)).getOrElse("")
+      val err = Try(stderr.get(3, TimeUnit.SECONDS)).getOrElse("")
+      CliResult(
+        if completed then process.exitValue() else -1,
+        out,
+        err,
+        timedOut = !completed,
+        cancelled = cancelled.get()
+      )
+    , executor)
+    new CliExecution(process, result, cancelled)
+
+object AiContext:
+  case class Parts(
+      activeCode: Option[String] = None,
+      database: Option[String] = None,
+      terminal: Option[String] = None,
+      debug: Option[String] = None
+  )
+
+  def buildPrompt(userPrompt: String, parts: Parts): String =
+    val sections = Seq(
+      parts.activeCode.map(code => s"ACTIVE FILE CODE:\n$code"),
+      parts.database.map(data => s"DATABASE SNAPSHOT (read-only):\n$data"),
+      parts.terminal.map(output => s"RECENT TERMINAL OUTPUT (read-only):\n$output"),
+      parts.debug.map(output => s"DEBUG SESSION SNAPSHOT (read-only):\n$output")
+    ).flatten
+    (Seq(userPrompt.trim) ++ sections).mkString("\n\n---\n\n")
+
+enum DebugState:
+  case Idle, Running, Paused, Finished, Stopped
+
+case class DebugLog(time: String, level: String, message: String)
+case class DebugSnapshot(
+    state: DebugState,
+    eventIndex: Int,
+    line: Int,
+    variables: Map[String, String],
+    logs: Vector[DebugLog],
+    breakpoints: Set[Int]
+)
+
+final class DebugSession:
+  private case class Event(line: Int, message: String, variables: Map[String, String])
+  private val events = Vector(
+    Event(3, "Release configuration loaded", Map("profile" -> "release", "optimization" -> "0")),
+    Event(7, "BuildProfile created", Map("profile" -> "release", "optimization" -> "3")),
+    Event(9, "validate() called", Map("this" -> "BuildProfile@2a", "optimization" -> "3")),
+    Event(10, "Checking optimization >= 0", Map("optimization" -> "3", "valid" -> "true")),
+    Event(14, "Profile validated", Map("profile" -> "release", "valid" -> "true")),
+    Event(16, "Result printed", Map("result" -> "Forge: release is ready"))
+  )
+  private val formatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
+  private var state = DebugState.Idle
+  private var eventIndex = -1
+  private var line = 1
+  private var variables = Map.empty[String, String]
+  private var logs = Vector.empty[DebugLog]
+  private var breakpoints = Set.empty[Int]
+
+  private def log(level: String, message: String): Unit =
+    logs = (logs :+ DebugLog(LocalTime.now().format(formatter), level, message)).takeRight(300)
+
+  def start(): Unit =
+    state = DebugState.Running
+    eventIndex = -1
+    line = 1
+    variables = Map.empty
+    logs = Vector.empty
+    log("INFO", "Debug session started · arm64 · JVM 25 host")
+
+  def tick(): Unit =
+    if state == DebugState.Running then advance()
+
+  def pause(): Unit =
+    if state == DebugState.Running then
+      state = DebugState.Paused
+      log("DEBUG", s"Paused at main.swift:$line")
+
+  def resume(): Unit =
+    if state == DebugState.Paused then
+      state = DebugState.Running
+      log("DEBUG", "Execution resumed")
+
+  def step(): Unit =
+    if state == DebugState.Paused then advance()
+
+  def stop(): Unit =
+    if state == DebugState.Running || state == DebugState.Paused then
+      state = DebugState.Stopped
+      log("INFO", "Debug session stopped by user")
+
+  def toggleBreakpoint(lineNumber: Int): Unit =
+    setBreakpoint(lineNumber, !breakpoints.contains(lineNumber))
+
+  def setBreakpoint(lineNumber: Int, enabled: Boolean): Unit =
+    if lineNumber < 1 then return
+    if enabled then
+      if !breakpoints.contains(lineNumber) then
+        breakpoints += lineNumber
+        log("DEBUG", s"Breakpoint added: main.swift:$lineNumber")
+    else if breakpoints.contains(lineNumber) then
+      breakpoints -= lineNumber
+      log("DEBUG", s"Breakpoint removed: main.swift:$lineNumber")
+
+  private def advance(): Unit =
+    if eventIndex + 1 >= events.length then
+      state = DebugState.Finished
+      log("INFO", "Process finished · exit code 0")
+    else
+      eventIndex += 1
+      val event = events(eventIndex)
+      line = event.line
+      variables = event.variables
+      log("TRACE", s"main.swift:$line · ${event.message}")
+      if breakpoints.contains(line) then
+        state = DebugState.Paused
+        log("DEBUG", s"Breakpoint hit at main.swift:$line")
+
+  def snapshot: DebugSnapshot = DebugSnapshot(state, eventIndex, line, variables, logs, breakpoints)
+
+sealed trait TerminalCommand
+object TerminalCommand:
+  case object Help extends TerminalCommand
+  case object Clear extends TerminalCommand
+  case object Pwd extends TerminalCommand
+  case object Ls extends TerminalCommand
+  case object Date extends TerminalCommand
+  case object JavaVersion extends TerminalCommand
+  case class CliVersion(kind: CliKind) extends TerminalCommand
+  case object DockerPs extends TerminalCommand
+  case object DbTables extends TerminalCommand
+  case object Run extends TerminalCommand
+  case object Debug extends TerminalCommand
+  case object AiStatus extends TerminalCommand
+  case class Unknown(input: String) extends TerminalCommand
+
+object TerminalParser:
+  def parse(raw: String): TerminalCommand = raw.trim.toLowerCase match
+    case "" => TerminalCommand.Help
+    case "help" | "?" => TerminalCommand.Help
+    case "clear" | "cls" => TerminalCommand.Clear
+    case "pwd" => TerminalCommand.Pwd
+    case "ls" | "ls -la" => TerminalCommand.Ls
+    case "date" => TerminalCommand.Date
+    case "java -version" | "java --version" => TerminalCommand.JavaVersion
+    case "codex --version" | "codex -V" => TerminalCommand.CliVersion(CliKind.ChatGPT)
+    case "kimi --version" | "kimi -v" => TerminalCommand.CliVersion(CliKind.Kimi)
+    case "claude --version" | "claude -v" => TerminalCommand.CliVersion(CliKind.Claude)
+    case "docker ps" => TerminalCommand.DockerPs
+    case "db tables" | "show tables" => TerminalCommand.DbTables
+    case "run" => TerminalCommand.Run
+    case "debug" => TerminalCommand.Debug
+    case "ai status" => TerminalCommand.AiStatus
+    case other => TerminalCommand.Unknown(other)
+
+object DemoSql:
+  private val selectPattern = "(?i)^select\\s+\\*\\s+from\\s+([a-z_][a-z0-9_]*)(?:\\s+limit\\s+(\\d+))?\\s*;?$".r
+
+  def execute(query: String, tables: Map[String, Vector[DbRow]]): String = query.trim match
+    case q if q.equalsIgnoreCase("show tables") || q.equalsIgnoreCase("show tables;") =>
+      tables.keys.toSeq.sorted.mkString("\n")
+    case selectPattern(table, limit) =>
+      tables.find(_._1.equalsIgnoreCase(table)) match
+        case None => s"ERROR: table '$table' does not exist"
+        case Some((name, rows)) =>
+          val count = Option(limit).map(_.toInt).getOrElse(rows.size).max(0)
+          val selected = rows.take(count)
+          if selected.isEmpty then s"$name: 0 rows"
+          else
+            val header = f"${"ID"}%-10s ${"NAME"}%-24s ${"STATUS"}%-12s VALUE"
+            val body = selected.map(row => f"${row.id}%-10s ${row.name}%-24s ${row.status}%-12s ${row.value}")
+            (header +: body :+ s"\n${selected.size} row(s)").mkString("\n")
+    case _ => "ERROR: supported: SHOW TABLES; SELECT * FROM <table> [LIMIT n]"
+
+
+object SystemTheme:
+  def isDark(): Boolean =
+    if !PlatformTools.mac then return false
+    try
+      val process = ProcessBuilder("/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle").start()
+      val completed = process.waitFor(400, TimeUnit.MILLISECONDS)
+      if process.isAlive then process.destroy()
+      completed && process.exitValue() == 0 && String(process.getInputStream.readAllBytes()).trim.equalsIgnoreCase("Dark")
+    catch case _: Exception => false

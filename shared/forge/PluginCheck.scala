@@ -1,0 +1,148 @@
+package forge
+
+import com.google.gson.{JsonObject, JsonPrimitive}
+import java.nio.file.{Files, Path}
+import java.util.concurrent.{CompletableFuture, Executors}
+import scala.collection.mutable
+import scala.concurrent.duration.*
+import scala.util.Try
+
+/** Tries a plugin without the window: checks plugin.json, then starts the script against a sample file and presses everything once.
+  * Nothing in the editor changes, no program from an action is started and no AI is asked.
+  */
+object PluginCheck:
+  case class Report(ok: Boolean, lines: Vector[String]):
+    override def toString: String = lines.mkString("\n")
+
+  def apply(folder: Path, answer: FiniteDuration = 10.seconds, locate: String => Option[String] = PlatformTools.locate): Report =
+    PluginManifest.read(folder.toAbsolutePath.normalize) match
+      case Left(problems) => Report(false, "plugin.json has mistakes:" +: problems.map("  " + _))
+      case Right(manifest) =>
+        val head = Vector(s"plugin.json is fine: ${manifest.name} ${manifest.version}, ${PluginPage.details(manifest)}")
+        manifest.level match
+          case PluginLevel.Simple => Report(true, head :+ "OK")
+          case PluginLevel.FullAccess =>
+            val result = module(folder.toAbsolutePath.normalize, manifest)
+            Report(result.isRight, head ++ result.fold(problems => "The plugin does not work yet:" +: problems.map("  PROBLEM: " + _), identity))
+          case PluginLevel.Script =>
+            val result = Trial(folder.toAbsolutePath.normalize, manifest, answer, locate).run()
+            Report(result.ok, head ++ result.lines)
+
+  /** Builds the sources aside and looks at the class without running it: it needs the real window. */
+  private def module(dir: Path, manifest: PluginManifest): Either[Vector[PluginProblem], Vector[String]] =
+    val built = PluginBuild.sources(dir).nonEmpty
+    val temp = Files.createTempFile("aivrelon-check-", ".jar")
+    try
+      val jar = if built then temp else dir.resolve(manifest.jar.get)
+      (if built then PluginBuild.build(dir, jar) else Right(())).flatMap { _ =>
+        scala.util.Using.resource(PluginLoader(manifest.id, jar))(PluginLoader.entry(_, manifest.entryClass.get)).left.map(reason => Vector(PluginProblem("class", reason)))
+      }.map(_ => Vector(if built then "The sources compile." else "The jar was found.", s"${manifest.entryClass.get} is a plugin.",
+        "What it does shows only in aivrelon: install it or press Try in Plugin Studio.", "OK"))
+    finally Files.deleteIfExists(temp)
+
+  /** `--check-plugin <folder> [report file]`; the file helps on Windows, where a windowed program has no console. */
+  def main(args: Seq[String]): Int = args match
+    case Seq(folder, rest*) if rest.size <= 1 =>
+      val report = Try(apply(Path.of(folder))).recover(error => Report(false, Vector(InBackground.message(error)))).get
+      System.out.write((report.toString + "\n").getBytes("UTF-8"))
+      System.out.flush()
+      rest.foreach(file => Files.writeString(Path.of(file), report.toString + "\n"))
+      if report.ok then 0 else 1
+    case _ =>
+      System.out.println("Usage: --check-plugin <plugin folder> [report file]")
+      2
+
+  private final class Trial(dir: Path, manifest: PluginManifest, answer: FiniteDuration, locate: String => Option[String]) extends PluginHost:
+    private val ui = Executors.newSingleThreadExecutor(work =>
+      val thread = new Thread(work, "aivrelon-plugin-check")
+      thread.setDaemon(true)
+      thread)
+    private val lines = mutable.ArrayBuffer.empty[String]
+    private val used = mutable.Set.empty[PluginPermission]
+    @volatile private var broken = false
+    private val sample = "# TODO: greet everyone   \n\n\n\ndef hello(name):\n    print(\"Hello, \" + name)\n"
+    private val scripts = PluginScripts(this, work => ui.execute(work), answer, locate)
+    private def on[A](work: => A): A = ui.submit[A](() => work).get()
+    private def say(line: String): Unit = lines += "  " + line.linesIterator.mkString("\n    ")
+    private def problem(line: String): Unit =
+      broken = true
+      say("PROBLEM: " + line)
+
+    def run(): Report =
+      try
+        on {
+          lines += "start"
+          scripts.sync(Vector(InstalledPlugin(manifest.id, dir, Some(manifest), PluginState.On)), true)
+        }
+        settle()
+        manifest.commands.filter(_.action == PluginAction.Script).foreach(command =>
+          step("command " + command.id)(scripts.command(manifest.id, command.id)))
+        PluginFormat.passive.filter(manifest.events).foreach(event => step("event " + event)(scripts.notify(event)))
+        on(scripts.panel(manifest.id)).foreach { panel =>
+          val values = JsonObject()
+          val controls = panel.items.flatMap {
+            case PanelItem.Button(id, _, _) => Some(id -> None)
+            case PanelItem.Field(id, _, value) => values.addProperty(id, value); Some(id -> Some(JsonPrimitive(value)))
+            case PanelItem.Switch(id, _, state) => values.addProperty(id, state); Some(id -> Some(JsonPrimitive(state)))
+            case PanelItem.Slider(id, _, _, _, value) =>
+              val number: Number = if value == value.round then value.round else value
+              values.addProperty(id, number)
+              Some(id -> Some(JsonPrimitive(number)))
+            case PanelItem.Rows(id, rows) => rows.headOption.map((row, _) => id -> Some(JsonPrimitive(row)))
+            case _ => None
+          }
+          controls.take(30).foreach((id, value) => step("panel " + id)(scripts.panelUsed(manifest.id, id, value, values)))
+        }
+        on {
+          // files.read also puts the text into events, and nobody can see from outside whether the script looks at it.
+          val spare = (manifest.permissions - PluginPermission.ReadFiles).diff(used.toSet).toVector.sortBy(_.ordinal)
+          if !broken && spare.nonEmpty then lines += "Note: not used in this check, remove if the plugin does not need it: " + spare.map(_.key).mkString(", ")
+          lines += (if broken then "The plugin does not work yet." else "OK")
+          Report(!broken, lines.toVector)
+        }
+      finally
+        on(scripts.close())
+        ui.shutdown()
+
+    private def step(name: String)(work: => Any): Unit = if !broken then
+      on { lines += name; work }
+      settle()
+
+    /** Until the script has finished every event, the answers to its own requests included. */
+    private def settle(): Unit =
+      while !broken && !on(scripts.idle(manifest.id)) do Thread.sleep(15)
+
+    def editor: EditorState = EditorState(Some("sample.py"), "Python", 1, sample, "print(\"Hello, \" + name)", 6, None)
+    def message(plugin: PluginManifest, text: String): Unit = say("message: " + text)
+    def log(plugin: PluginManifest, line: String): Unit = say("log: " + line)
+    def refused(plugin: PluginManifest, reason: String, answered: Boolean): Unit = if !answered then problem(reason) else say("refused: " + reason)
+    def files: Vector[String] = { used += PluginPermission.ReadFiles; Vector("sample.py") }
+    def read(file: String): Either[String, String] =
+      used += PluginPermission.ReadFiles
+      if file == "sample.py" then Right(sample) else Left(s"The project has no file \"$file\".")
+    def replaceText(plugin: PluginManifest, text: String): Either[String, Unit] = edited(s"edit: whole file, ${text.linesIterator.size} lines")
+    def replaceSelection(plugin: PluginManifest, text: String): Either[String, Unit] = edited("edit: selection becomes " + text.take(200))
+    private def edited(line: String): Either[String, Unit] =
+      used += PluginPermission.WriteFiles
+      say(line)
+      Right(())
+    def open(file: String, line: Option[Int]): Either[String, Unit] =
+      used += PluginPermission.ReadFiles
+      say("open: " + file + line.fold("")(":" + _))
+      if file == "sample.py" then Right(()) else Left(s"The project has no file \"$file\".")
+    def run(plugin: PluginManifest, command: Vector[String]): Either[String, Unit] =
+      used += PluginPermission.Run
+      say("run (not started in this check): " + command.mkString(" "))
+      Right(())
+    def aiReadsCode: Boolean = true
+    def ask(plugin: PluginManifest, text: String)(done: Either[String, String] => Unit): Either[String, AiRequest] =
+      used += PluginPermission.Ai
+      say("ask (answered with a sample in this check): " + text.take(300))
+      ui.execute(() => done(Right("Sample answer")))
+      Right(new AiRequest:
+        def result = CompletableFuture[CliResult]()
+        def cancel() = ())
+    def panelChanged(plugin: PluginManifest, show: Boolean): Unit =
+      scripts.panel(plugin.id).foreach(panel => say(s"panel: ${panel.title}, ${panel.items.size} items"))
+    def restarted(plugin: PluginManifest, reason: String): Unit = problem(reason)
+    def gaveUp(plugin: PluginManifest, reason: String): Unit = if !broken then problem(reason)

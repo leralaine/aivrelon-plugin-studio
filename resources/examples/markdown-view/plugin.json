@@ -1,0 +1,12 @@
+{
+  "id": "markdown-view",
+  "name": "Markdown view",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Shows an open Markdown file the way it will look, beside the text, and colours the text.",
+  "jar": "plugin.jar",
+  "class": "example.MarkdownView",
+  "commands": [
+    { "id": "show", "title": "Show Markdown", "show": ["editor-menu", "search"], "shortcut": "Shortcut+Shift+D" }
+  ]
+}

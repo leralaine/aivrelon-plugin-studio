@@ -1,0 +1,49 @@
+name: Windows installer
+on:
+  push:
+    branches: [main, "aivrelon-*"]
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 25 }
+      - name: Get scala-cli
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o cli.zip https://github.com/VirtusLab/scala-cli/releases/download/v1.20.0/scala-cli-x86_64-pc-win32.zip
+          if ((Get-FileHash cli.zip).Hash -ne 'f436105a56e5ba110b39a6963fe4923f20a150bad80c6d057aa2e2fe38764b5c') { throw 'checksum' }
+          Expand-Archive cli.zip "$env:RUNNER_TEMP\cli"
+          Get-ChildItem "$env:RUNNER_TEMP\cli" -Recurse -Filter *.exe | Select-Object -First 1 | Rename-Item -NewName scala-cli.exe -ErrorAction SilentlyContinue
+          (Get-ChildItem "$env:RUNNER_TEMP\cli" -Recurse -Filter scala-cli.exe).DirectoryName | Out-File -Append $env:GITHUB_PATH
+          if ($env:WIX) { Join-Path $env:WIX bin | Out-File -Append $env:GITHUB_PATH }
+      - name: Test and build
+        shell: cmd
+        run: |
+          if "%GITHUB_REF_TYPE%"=="tag" set STUDIO_VERSION=%GITHUB_REF_NAME:~1%
+          call build.cmd
+      - name: Install and start
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\chosen"
+          $p = Start-Process release\plugin-studio-setup.exe -ArgumentList '/quiet','/norestart',"INSTALLDIR=`"$dir`"" -PassThru
+          if (-not $p.WaitForExit(240000)) { throw 'Setup is waiting for something' }
+          if ($p.ExitCode) { throw "Setup failed: $($p.ExitCode)" }
+          $exe = Get-ChildItem $dir,"$env:LOCALAPPDATA" -Recurse -Filter PluginStudio.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          "Installed to $($exe.FullName)"
+          Start-Process $exe.FullName
+          Start-Sleep 20
+          $w = Get-Process PluginStudio | Where-Object MainWindowTitle
+          "Window: $($w.MainWindowTitle)"
+          if (-not $w) { throw 'Plugin Studio did not open a window' }
+          Get-Process PluginStudio | Stop-Process
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create $env:GITHUB_REF_NAME release/plugin-studio-setup.exe --title "Plugin Studio $($env:GITHUB_REF_NAME.Substring(1))" --notes "Download plugin-studio-setup.exe and run it. You choose the folder during setup."

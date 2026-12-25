@@ -1,0 +1,14 @@
+{
+  "id": "tidy-text",
+  "name": "Tidy text",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Removes extra spaces and empty lines, and asks your AI for a better name for the selected code.",
+  "main": "main.js",
+  "events": ["opened"],
+  "permissions": ["files.read", "files.write", "ai"],
+  "commands": [
+    { "id": "tidy", "title": "Tidy this file", "show": ["toolbar", "search"], "shortcut": "Shortcut+Shift+U" },
+    { "id": "options", "title": "Tidy options", "show": ["search"] }
+  ]
+}

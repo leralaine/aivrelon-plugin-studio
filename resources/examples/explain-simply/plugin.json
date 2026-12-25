@@ -1,0 +1,16 @@
+{
+  "id": "explain-simply",
+  "name": "Explain simply",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Asks your AI to explain the selected code in simple words.",
+  "commands": [
+    {
+      "id": "explain",
+      "title": "Explain simply",
+      "show": ["editor-menu", "ai-panel", "search"],
+      "shortcut": "Shortcut+Shift+E",
+      "ask": "Explain this code in simple words:\n${selection}"
+    }
+  ]
+}
