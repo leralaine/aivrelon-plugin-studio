@@ -109,9 +109,62 @@ object CompletionEngine:
     )
   )
 
+  /** Short names that unfold into code, the ones IntelliJ IDEA has. */
+  private val java = Vector(
+    snippet("sout", "System.out.println($END$);", "System.out.println"),
+    snippet("soutv", "System.out.println(\"$name$ = \" + $name$);$END$", "Print a name and its value", "name" -> "value"),
+    snippet("souf", "System.out.printf(\"$format$\\n\", $value$);$END$", "System.out.printf", "format" -> "%s", "value" -> "value"),
+    snippet("serr", "System.err.println($END$);", "System.err.println"),
+    snippet("psvm", "public static void main(String[] args) {\n    $END$\n}", "public static void main"),
+    snippet("main", "public static void main(String[] args) {\n    $END$\n}", "public static void main"),
+    snippet("psfs", "public static final String $NAME$ = \"$value$\";$END$", "public static final String", "NAME" -> "NAME", "value" -> ""),
+    snippet("fori", "for (int $i$ = 0; $i$ < $count$; $i$++) {\n    $END$\n}", "Loop with a counter", "i" -> "i", "count" -> "count"),
+    snippet("iter", "for (var $item$ : $items$) {\n    $END$\n}", "Every item", "item" -> "item", "items" -> "items"),
+    snippet("ifn", "if ($value$ == null) {\n    $END$\n}", "If null", "value" -> "value"),
+    snippet("inn", "if ($value$ != null) {\n    $END$\n}", "If not null", "value" -> "value"),
+    snippet("trycatch", "try {\n    $END$\n} catch (Exception e) {\n    throw new RuntimeException(e);\n}", "Catch an error"))
+  private val templates: Map[Language, Vector[Completion]] = Map(
+    Language.Java -> java,
+    Language.Kotlin -> Vector(
+      snippet("sout", "println($END$)", "println"),
+      snippet("soutv", "println(\"$name$ = \" + $name$)$END$", "Print a name and its value", "name" -> "value"),
+      snippet("serr", "System.err.println($END$)", "System.err.println"),
+      snippet("main", "fun main() {\n    $END$\n}", "fun main"),
+      snippet("fori", "for ($i$ in 0 until $count$) {\n    $END$\n}", "Loop with a counter", "i" -> "i", "count" -> "count"),
+      snippet("iter", "for ($item$ in $items$) {\n    $END$\n}", "Every item", "item" -> "item", "items" -> "items"),
+      snippet("ifn", "if ($value$ == null) {\n    $END$\n}", "If null", "value" -> "value")),
+    Language.Scala -> Vector(
+      snippet("sout", "println($END$)", "println"),
+      snippet("main", "@main def $run$(): Unit =\n  $END$", "Start of a program", "run" -> "run"),
+      snippet("iter", "for $item$ <- $items$ do\n  $END$", "Every item", "item" -> "item", "items" -> "items")),
+    Language.Python -> Vector(snippet("main", "if __name__ == \"__main__\":\n    $END$", "Start of a program")),
+    Language.Go -> Vector(snippet("main", "func main() {\n    $END$\n}", "func main")))
+
+  private val identifier = "[A-Za-z_][A-Za-z0-9_]{2,}".r
+  /** Names that the file already uses and that fit what is being typed, the word under the cursor left out. */
+  def words(code: String, typed: String, caret: Int): Vector[Completion] =
+    if typed.length < 2 then Vector.empty
+    else identifier.findAllMatchIn(code).filterNot(found => found.start < caret && found.end >= caret).map(_.matched).filter(word => word != typed && CompletionList.rank(word, typed).nonEmpty)
+      .take(2000).toVector.distinct.take(30).map(word => Completion(word, word, "in this file"))
+
+  /** Nothing is offered by itself inside a comment or a string. `before` is the line up to the cursor. */
+  def inText(language: Language, before: String): Boolean =
+    var quote = 0.toChar
+    var i = 0
+    var comment = false
+    while i < before.length && !comment do
+      val char = before(i)
+      if quote != 0 then
+        if char == '\\' then i += 1 else if char == quote then quote = 0
+      else if char == '"' || char == '\'' && language != Language.Rust then quote = char
+      else comment = before.startsWith("//", i) || before.startsWith("/*", i) || char == '#' && language == Language.Python
+      i += 1
+    comment || quote != 0 || before.trim.startsWith("*")
+
   def completions(language: Language, prefix: String): Vector[Completion] =
     val normalized = prefix.trim.toLowerCase
-    (byLanguage.getOrElse(language,Vector.empty) ++ (if own(language) then Vector.empty else common)).filter(c => normalized.isEmpty || c.label.toLowerCase.startsWith(normalized))
+    val short = templates.getOrElse(language,Vector.empty)
+    (short ++ byLanguage.getOrElse(language,Vector.empty).filterNot(c => short.exists(_.label == c.label)) ++ (if own(language) then Vector.empty else common)).filter(c => normalized.isEmpty || c.label.toLowerCase.startsWith(normalized))
       .distinctBy(_.label).sortBy(_.label)
 
   def predict(language: Language, beforeCaret: String): Option[String] =
