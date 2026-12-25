@@ -38,6 +38,8 @@ enum CliKind(val displayName: String, val executableName: String):
 
 object CliLocator:
   private val cache = new ConcurrentHashMap[CliKind, Option[String]]()
+  /** A file the person pointed at in the settings. It comes before everything that is found. */
+  @volatile var chosen: CliKind => Option[String] = _ => None
 
   def findExecutable(
       kind: CliKind,
@@ -59,12 +61,12 @@ object CliLocator:
 
   def locate(kind: CliKind, refresh: Boolean = false): Option[String] =
     if refresh then cache.remove(kind)
-    cache.computeIfAbsent(kind, _ => findExecutable(
+    chosen(kind).filter(path => Try(Files.isExecutable(Paths.get(path))).getOrElse(false)).orElse(cache.computeIfAbsent(kind, _ => findExecutable(
       kind,
       Option(System.getenv("PATH")).getOrElse(""),
       sys.props("user.home"),
       path => Files.isExecutable(Paths.get(path))
-    ))
+    )))
 
 case class CliResult(
     exitCode: Int,
