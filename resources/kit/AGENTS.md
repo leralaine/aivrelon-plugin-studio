@@ -14,6 +14,8 @@ You are helping a person make a plugin for aivrelon, a desktop code editor. The 
 5. Check the plugin (see "Check") and fix every problem before you say that it is ready.
 6. Tell the person in plain words what the plugin does, where its button is, which permissions it asks for and why, and how to install it: **Settings → Plugins → Install folder…**.
 
+When the person gives you the source code of a JetBrains plugin to port, read `PORTING.md` too, if it is in this folder.
+
 ## Never
 
 - Never ask for a permission that the plugin does not use.
@@ -231,7 +233,9 @@ A piece of code inserted by typing the start of its name and pressing Ctrl+Space
 |---|---|---|---|
 | `name` | text up to 60 | yes | The name to type. Use letters and digits only. |
 | `languages` | list of `Swift`, `C++`, `Java`, `Kotlin`, `Go`, `Rust`, `Python`, `Text` |  | Languages where it is offered. Without it, all. |
-| `text` | text up to 20000 | yes | The code. Placeholders do not work here. |
+| `text` | text up to 20000 | yes | The code. Placeholders do not work here. With fields, $NAME$ marks the place of a field and $END$ the last place of the cursor. |
+| `fields` | list, up to 30 |  | Places to fill in. Tab goes to the next one, the same name is filled in everywhere at once. |
+| `description` | text up to 300 |  | Shown in the list beside the name. |
 
 ### Themes
 
@@ -248,6 +252,13 @@ A colour theme. Contrast of text to background must be at least 4.5, of accent t
 | `muted` | text | yes | Secondary text. |
 | `accent` | text | yes | Buttons and highlights. |
 | `codeBackground` | text | yes | Editor background. |
+| `codeText` | text |  | Ordinary code. The colours of the code are chosen by aivrelon when they are missing. |
+| `keyword` | text |  | Keywords. |
+| `string` | text |  | Strings. |
+| `number` | text |  | Numbers. |
+| `comment` | text |  | Comments. |
+| `type` | text |  | Names of types. |
+| `call` | text |  | Calls of functions. |
 
 ### Permissions
 

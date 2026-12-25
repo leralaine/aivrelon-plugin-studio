@@ -125,7 +125,7 @@ case class ActivePlugins(
     else in("search").filter(c => words.forall((c.title + " " + c.plugin.name).toLowerCase.contains(_)))
   def completions(language: Language, prefix: String): Vector[Completion] =
     snippets.collect { case (plugin, snippet) if snippet.languages.contains(language) && snippet.name.toLowerCase.startsWith(prefix.trim.toLowerCase) =>
-      Completion(snippet.name, snippet.text, plugin.name)
+      Completion(snippet.name, snippet.text, if snippet.description.isEmpty then plugin.name else snippet.description, snippet.fields)
     }
 
 object ActivePlugins:

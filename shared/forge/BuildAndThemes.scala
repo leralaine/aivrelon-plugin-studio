@@ -77,7 +77,9 @@ case class ThemeDefinition(
     text: String,
     muted: String,
     accent: String,
-    codeBackground: String
+    codeBackground: String,
+    /** Colours of the code by the names in `ThemeDefinition.codeColours`. What is missing is chosen by aivrelon. */
+    code: Map[String, String] = Map.empty
 ):
   def serialized: String =
     def quote(value: String): String =
@@ -95,6 +97,9 @@ case class ThemeDefinition(
       "panel" -> panel, "text" -> text, "muted" -> muted, "accent" -> accent,
       "codeBackground" -> codeBackground
     ).map((key, value) => s""""$key":"${quote(value)}"""").mkString("{", ",", "}")
+
+object ThemeDefinition:
+  val codeColours: Vector[String] = Vector("codeText", "keyword", "string", "number", "comment", "type", "call")
 
 object ThemeContract:
   private val hex = "^#[0-9a-fA-F]{6}$".r

@@ -177,7 +177,38 @@
             "type": "string",
             "maxLength": 20000,
             "pattern": "\\S",
-            "description": "The code. Placeholders do not work here."
+            "description": "The code. Placeholders do not work here. With fields, $NAME$ marks the place of a field and $END$ the last place of the cursor."
+          },
+          "fields": {
+            "type": "array",
+            "maxItems": 30,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 60,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "description": "The name between the $ signs."
+                },
+                "value": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "description": "Text that stands there first."
+                }
+              }
+            },
+            "description": "Places to fill in. Tab goes to the next one, the same name is filled in everywhere at once."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 300,
+            "pattern": "\\S",
+            "description": "Shown in the list beside the name."
           }
         }
       },
@@ -258,6 +289,48 @@
             "maxLength": 4000,
             "pattern": "^#[0-9a-fA-F]{6}$",
             "description": "Editor background."
+          },
+          "codeText": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Ordinary code. The colours of the code are chosen by aivrelon when they are missing."
+          },
+          "keyword": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Keywords."
+          },
+          "string": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Strings."
+          },
+          "number": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Numbers."
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Comments."
+          },
+          "type": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Names of types."
+          },
+          "call": {
+            "type": "string",
+            "maxLength": 4000,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Calls of functions."
           }
         }
       },

@@ -16,14 +16,25 @@ enum CliKind(val displayName: String, val executableName: String):
   case Kimi extends CliKind("Kimi", "kimi")
   case Claude extends CliKind("Claude", "claude")
 
+  def answer(output: String): String = this match
+    case CliKind.Kimi =>
+      val said = output.linesIterator.flatMap(line => Try(com.google.gson.JsonParser.parseString(line).getAsJsonObject).toOption)
+        .filter(json => json.has("role") && json.get("role").getAsString == "assistant")
+        .flatMap(json => Try(json.get("content").getAsString).toOption).filter(_.nonEmpty).toVector
+      if said.isEmpty then output else said.mkString("\n")
+    case _ => output
+
   def versionCommand(executable: String): Seq[String] = Seq(executable, "--version")
-  def promptCommand(executable: String, prompt: String): Seq[String] = this match
+  /** Answers one text from standard input, without tools: the text may contain code that somebody else wrote. */
+  def promptCommand(executable: String): Seq[String] = this match
     case CliKind.ChatGPT =>
       Seq(executable, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
         "--sandbox", "read-only", "--no-subagents", "--no-read-memories", "--web-search", "disabled",
         "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--color", "never", "-")
-    case CliKind.Kimi => Seq(executable, "--plan", "--prompt", prompt, "--output-format", "text")
-    case CliKind.Claude => Seq(executable, "--print", prompt, "--output-format", "text", "--permission-mode", "plan", "--tools", "")
+    case CliKind.Kimi => 
+      // As text Kimi indents every line of its answer, so the exact text is taken from JSON.
+      Seq(executable, "--agent-file", CliRunner.agentFile, "--prompt", "--stdin", "--output-format", "stream-json")
+    case CliKind.Claude => Seq(executable, "--print", "--output-format", "text", "--permission-mode", "plan", "--tools", "")
 
 object CliLocator:
   private val cache = new ConcurrentHashMap[CliKind, Option[String]]()
@@ -83,17 +94,24 @@ object CliRunner:
     thread
   )
 
-  def prompt(kind: CliKind, executable: String, text: String): CliExecution =
-    val command = kind.promptCommand(executable, text)
-    locally:
-      val directory = Files.createTempDirectory("aivrelon-chat-")
-      try
-        val task = start(command, directory, input = Some(if kind == CliKind.ChatGPT then text else ""))
-        task.result.whenComplete((_, _) => { Try(Files.deleteIfExists(directory)); () })
-        task
-      catch case error: Exception =>
-        Try(Files.deleteIfExists(directory))
-        throw error
+  val agentFile = "aivrelon-agent.md"
+  /** Kimi has no switch that turns its tools off, but an agent with an empty list of tools has none. */
+  private val agent = "---\nname: aivrelon-text\ndescription: Answers with text only\ntools: []\n---\nYou answer with text only. You have no tools.\n"
+
+  def prompt(kind: CliKind, executable: String, text: String, timeout: Duration = 120.seconds, environment: Map[String, String] = Map.empty): CliExecution =
+    val directory = Files.createTempDirectory("aivrelon-chat-")
+    def clean(): Unit =
+      Try(Files.deleteIfExists(directory.resolve(agentFile)))
+      Try(Files.deleteIfExists(directory))
+      ()
+    try
+      if kind == CliKind.Kimi then Files.writeString(directory.resolve(agentFile), agent)
+      val task = start(kind.promptCommand(executable), directory, timeout, environment, Some(text), read = kind.answer)
+      task.result.whenComplete((_, _) => clean())
+      task
+    catch case error: Exception =>
+      clean()
+      throw error
 
   def start(
       command: Seq[String],
@@ -101,7 +119,8 @@ object CliRunner:
       timeout: Duration = 120.seconds,
       environment: Map[String, String] = Map.empty,
       input: Option[String] = None,
-      onLine: Option[String => Unit] = None
+      onLine: Option[String => Unit] = None,
+      read: String => String = identity
   ): CliExecution =
     val builder = new ProcessBuilder(command.asJava)
     builder.directory(workingDirectory.toFile)
@@ -128,7 +147,7 @@ object CliRunner:
       val err = Try(stderr.get(3, TimeUnit.SECONDS)).getOrElse("")
       CliResult(
         if completed then process.exitValue() else -1,
-        out,
+        read(out),
         err,
         timedOut = !completed,
         cancelled = cancelled.get()

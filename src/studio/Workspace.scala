@@ -29,7 +29,7 @@ object Kit:
       Files.write(target, resource(path))
     }
   def addRules(folder: Path): Unit = copy("kit/", folder, rules)
-  def addStarter(folder: Path): Unit = copy("kit/", folder, _ => true)
+  def addStarter(folder: Path): Unit = copy("kit/", folder, _ != "PORTING.md")
   def addExample(id: String, folder: Path): Unit =
     copy(s"examples/$id/", folder, _ => true)
     addRules(folder)
