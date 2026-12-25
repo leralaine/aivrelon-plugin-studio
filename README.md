@@ -29,4 +29,4 @@
 - Формат плагинов, проверка, оформление и примеры копируются из репозитория `aivrelon-mac`: `./sync.sh`. Папки `shared`, `resources/kit` и `resources/examples` здесь не правят. `./sync.sh --check` показывает расхождения.
 - Проверка с настоящим ИИ, тратит один запрос: `AIVRELON_REAL_AI=ChatGPT` перед запуском тестов.
 
-Ветки и коммиты названы как в aivrelon: ветка `aivrelon-<номер фичи>`, коммит `aivrelon-1: что сделано`. Спецификация плагинов лежит в `aivrelon-mac`, папка `specs/aivrelon-1`, а сделанное здесь — в [specs/aivrelon-1/done.md](specs/aivrelon-1/done.md).
+Ветки и коммиты названы как в aivrelon: ветка `aivrelon-<номер фичи>`, коммит `aivrelon-1: What was done`, только на английском. Спецификация плагинов лежит в `aivrelon-mac`, папка `specs/aivrelon-1`, а сделанное здесь — в [specs/aivrelon-1/done.md](specs/aivrelon-1/done.md).
