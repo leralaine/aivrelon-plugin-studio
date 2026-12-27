@@ -157,7 +157,7 @@ object InBackground:
     )
     ()
   def message(e: Throwable): String =
-    Option(e.getMessage).getOrElse(e.toString).replace("requirement failed: ","")
+    Problems.text(e).replace("requirement failed: ","")
 
 /** Read-only text with coloured added and removed lines. */
 final class DiffView:

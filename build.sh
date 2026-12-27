@@ -10,7 +10,7 @@ done
 export JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home -v 25)}"
 export PATH="$JAVA_HOME/bin:$PATH"
 cd "$ROOT"
-FX=(--dep org.openjfx:javafx-controls:25.0.1,classifier=mac-aarch64)
+FX=(--dep org.openjfx:javafx-controls:27.0.1.1,classifier=mac-aarch64)
 NAME="aivrelon Plugin Studio"
 
 if [[ "${1:-}" == "run" ]]; then exec "$SCALA_CLI" run . --jvm system --server=false $FX; fi

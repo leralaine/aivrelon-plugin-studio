@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0"
 where scala-cli >nul 2>nul || (echo Install scala-cli first: https://scala-cli.virtuslab.org/install & exit /b 1)
 if not exist "%JAVA_HOME%\bin\jpackage.exe" (echo JAVA_HOME must point to a full JDK 25 & exit /b 1)
-set FX=--dep org.openjfx:javafx-controls:25.0.1,classifier=win --dep org.openjfx:javafx-graphics:25.0.1,classifier=win --dep org.openjfx:javafx-base:25.0.1,classifier=win
+set FX=--dep org.openjfx:javafx-controls:27.0.1.1,classifier=win --dep org.openjfx:javafx-graphics:27.0.1.1,classifier=win --dep org.openjfx:javafx-base:27.0.1.1,classifier=win
 if "%1"=="run" (call scala-cli run . --jvm system --server=false %FX% & exit /b)
 call scala-cli test . --jvm system --server=false %FX% || exit /b 1
 if not defined STUDIO_VERSION set STUDIO_VERSION=1.0.0

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 command -v scala-cli >/dev/null || { echo "Install scala-cli first: https://scala-cli.virtuslab.org/install"; exit 1; }
-FX=(--dep org.openjfx:javafx-controls:25.0.1,classifier=linux --dep org.openjfx:javafx-graphics:25.0.1,classifier=linux --dep org.openjfx:javafx-base:25.0.1,classifier=linux)
+FX=(--dep org.openjfx:javafx-controls:27.0.1.1,classifier=linux --dep org.openjfx:javafx-graphics:27.0.1.1,classifier=linux --dep org.openjfx:javafx-base:27.0.1.1,classifier=linux)
 if [[ "${1:-}" == "run" ]]; then exec scala-cli run . --jvm system --server=false "${FX[@]}"; fi
 [[ -x "${JAVA_HOME:-}/bin/jpackage" ]] || { echo "Set JAVA_HOME to a full JDK 25"; exit 1; }
 export PATH="$JAVA_HOME/bin:$PATH"

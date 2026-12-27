@@ -379,4 +379,7 @@ object SystemTheme:
       val completed = process.waitFor(400, TimeUnit.MILLISECONDS)
       if process.isAlive then process.destroy()
       Option.when(completed && process.exitValue() == 0)(String(process.getInputStream.readAllBytes()))
-    catch case _: Exception => None
+    catch case error: Exception =>
+      // The light look is used then. The check repeats, so it is said once.
+      Problems.noteOnce("The system theme cannot be read with " + command.head, error)
+      None

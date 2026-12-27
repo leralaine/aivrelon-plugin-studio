@@ -1,5 +1,6 @@
 package forge
 
+import scala.concurrent.duration.*
 import java.nio.file.{Files, Path}
 import java.net.{Socket, InetSocketAddress}
 import java.util.concurrent.{ CompletableFuture, TimeUnit, TimeoutException}
@@ -254,7 +255,7 @@ final class Supervisor(event: (String, String, String) => Unit):
         val tree = p.descendants().iterator.asScala.toList.reverse :+ p.toHandle
         tree.foreach(h => Try(h.destroy()))
         Thread.ofPlatform().start(() =>
-          Thread.sleep(500)
+          Try(java.util.concurrent.CompletableFuture.allOf(tree.map(_.onExit())*).get(500, TimeUnit.MILLISECONDS))
           tree.filter(_.isAlive).foreach(h => Try(h.destroyForcibly()))
         )
     private def signal(): Unit = Supervisor.this.synchronized {
@@ -322,10 +323,11 @@ final class Supervisor(event: (String, String, String) => Unit):
           else Thread.ofVirtual().start(() => execute())
         }
         if spec.gate == Gate.Port then
-          while !ready.isDone && System.nanoTime() < deadline do
+          Waiting.until((deadline - System.nanoTime()).nanos, 100) {
             val p = child
-            if p != null && p.isAlive && open(spec.matchText.toInt) then signal()
-            else Thread.sleep(100)
+            if !ready.isDone && p != null && p.isAlive && open(spec.matchText.toInt) then signal()
+            ready.isDone
+          }
         ready.get(math.max(1L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
       catch
         case _: TimeoutException =>

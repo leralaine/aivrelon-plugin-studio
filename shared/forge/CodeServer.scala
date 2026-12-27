@@ -139,7 +139,7 @@ final class ServerProcess(command: Vector[String], root: Path, environment: Map[
   Thread.ofPlatform().daemon().name("code-server").start(() =>
     try Iterator.continually(ServerProcess.read(process.getInputStream)).takeWhile(_.nonEmpty).flatten.foreach(text =>
       Try(JsonParser.parseString(text)).toOption.filter(_.isJsonObject).foreach(message => Try(received(message.getAsJsonObject))))
-    catch case _: java.io.IOException => ()
+    catch case error: java.io.IOException => if !closing then Problems.note(command.head, error)
     finally
       // A program that ended by itself has something to say; one that aivrelon closed does not.
       val failed = !closing

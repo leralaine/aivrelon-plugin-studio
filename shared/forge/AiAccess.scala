@@ -104,6 +104,27 @@ case class AiTask(argv: Vector[String], executable: String):
     command.foreach(s => a.add(s))
     "Run " + a.toString
 
+/** Notices what looks like a password or a key among the arguments of a command: they are saved as plain text and go to the AI. */
+object SecretLook:
+  private val name = "(password|passwd|secret|token|api[-_]?key)"
+  private val keys = ("(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{16,}|" +
+    "xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,})").r
+  private val address = "(?i)[a-z][a-z0-9+.-]*://[^/\\s:@]+:[^/\\s@$]+@".r
+  private val assigned = ("(?i)[\\w.-]*" + name + "[=:]\\s*[^$\\s].*").r
+  private val flag = ("(?i)--?[\\w.-]*" + name).r
+  private val bearer = "(?i).*\\bbearer\\s+[A-Za-z0-9._~+/=-]{12,}.*".r
+
+  /** What was noticed, without the value itself. A variable such as $TOKEN is not a secret. */
+  def find(argv: Seq[String]): Option[String] =
+    argv.zipWithIndex.collectFirst {
+      case (arg, at) if keys.findFirstIn(arg).nonEmpty => s"argument ${at + 1} looks like an access key"
+      case (arg, at) if address.findFirstIn(arg).nonEmpty => s"argument ${at + 1} is an address with a password in it"
+      case (arg, at) if bearer.matches(arg) => s"argument ${at + 1} holds an authorization token"
+      case (arg, at) if assigned.matches(arg.dropWhile(_ == '-')) => s"argument ${at + 1} gives a password or key a value"
+      case (arg, at) if flag.matches(arg) && argv.lift(at + 1).exists(next => next.nonEmpty && !next.startsWith("-") && !next.startsWith("$")) =>
+        s"argument ${at + 2} follows $arg"
+    }
+
 enum Proposal:
   case Run(task: AiTask)
   case Edit(before: String, after: String)

@@ -110,7 +110,8 @@ object PluginCheck:
 
     /** Until the script has finished every event, the answers to its own requests included. */
     private def settle(): Unit =
-      while !broken && !on(scripts.idle(manifest.id)) do Thread.sleep(15)
+      // A script that hangs is stopped by the scripts themselves; the limit is only the last guard.
+      Waiting.until(10.minutes, 15, broken)(on(scripts.idle(manifest.id)))
 
     def editor: EditorState = EditorState(Some("sample.py"), "Python", 1, sample, "print(\"Hello, \" + name)", 6, None)
     def message(plugin: PluginManifest, text: String): Unit = say("message: " + text)
