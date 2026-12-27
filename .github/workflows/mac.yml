@@ -1,0 +1,43 @@
+name: Installer for Mac
+on:
+  push:
+    branches: ["aivrelon-*"]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  installer:
+    # The newest tools of Apple, as for aivrelon.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 25 }
+      - name: Get scala-cli
+        run: |
+          mkdir -p .tools
+          curl -fsSL -o cli.gz https://github.com/VirtusLab/scala-cli/releases/download/v1.20.0/scala-cli-aarch64-apple-darwin.gz
+          echo "6719daf5cc13d15eb61e8ffcf024e21618f18428a294d6fa33e0161f4d7eb342  cli.gz" | shasum -a 256 -c
+          gunzip -c cli.gz > /usr/local/bin/scala-cli && chmod +x /usr/local/bin/scala-cli && rm cli.gz
+      - name: Test and build
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then export STUDIO_VERSION="${GITHUB_REF_NAME#v}"; fi
+          ./build.sh
+      - name: Install from the disk image and start
+        run: |
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/studio release/plugin-studio-mac.dmg
+          ditto "/tmp/studio/aivrelon Plugin Studio.app" "/Applications/aivrelon Plugin Studio.app"
+          hdiutil detach -quiet /tmp/studio
+          codesign --verify --deep --strict "/Applications/aivrelon Plugin Studio.app"
+          "/Applications/aivrelon Plugin Studio.app/Contents/MacOS/aivrelon Plugin Studio" > app.log 2>&1 & app=$!
+          sleep 15
+          cat app.log
+          kill -0 $app && ! grep -q '^Exception' app.log
+          kill $app
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release upload "$GITHUB_REF_NAME" release/plugin-studio-mac.dmg --clobber || gh release create "$GITHUB_REF_NAME" release/plugin-studio-mac.dmg --title "Plugin Studio ${GITHUB_REF_NAME#v}" --notes "Mac: open plugin-studio-mac.dmg and drag the program to Applications." || gh release upload "$GITHUB_REF_NAME" release/plugin-studio-mac.dmg --clobber
