@@ -35,3 +35,8 @@
 - Проверка с настоящим ИИ, тратит один запрос: `AIVRELON_REAL_AI=ChatGPT` перед запуском тестов.
 
 Ветки и коммиты названы как в aivrelon: ветка `aivrelon-<номер фичи>`, коммит `aivrelon-1: What was done`, только на английском. Спецификация плагинов лежит в `aivrelon-mac`, папка `specs/aivrelon-1`, а сделанное здесь — в [specs/aivrelon-1/done.md](specs/aivrelon-1/done.md).
+
+## License and contributing
+
+aivrelon Plugin Studio is licensed under the [Apache License 2.0](LICENSE). How to report a problem or send a change:
+[CONTRIBUTING.md](CONTRIBUTING.md). Files in `shared/` come from [aivrelon](https://github.com/leralaine/aivrelon): propose changes to them there.
