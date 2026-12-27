@@ -68,22 +68,28 @@ object Ai:
     }
     prefs.put("servers", all.toString)
 
-  /** Writing a plugin takes longer than a chat answer. */
-  val patience: FiniteDuration = 10.minutes
-  def ask(ai: Ai, text: String, secrets: Secrets): Either[String, AiRequest] = ai match
+  /** Writing a plugin may take very long, so only a program that has said nothing for this long is stopped. */
+  val silence: FiniteDuration = 20.minutes
+  /** Nothing runs longer than this, whatever it says. */
+  val patience: FiniteDuration = 12.hours
+  private val server: FiniteDuration = 2.hours
+  def ask(ai: Ai, text: String, secrets: Secrets, watch: (String, Boolean) => Unit = (_, _) => ()): Either[String, AiRequest] = ai match
     case Program(kind) =>
       CliLocator.locate(kind, refresh = true).toRight(s"${kind.displayName} was not found on this computer.\n\n${install(kind)}").flatMap { program =>
         // A program opened from the Dock does not get the paths of the terminal.
-        Try(CliRunner.prompt(kind, program, text, patience, Map("PATH" -> PlatformTools.search.mkString(java.io.File.pathSeparator)))).toEither.left.map(InBackground.message)
+        Try(CliRunner.prompt(kind, program, text, patience, Map("PATH" -> PlatformTools.search.mkString(java.io.File.pathSeparator)),
+          silence = Some(silence), watch = Some(watch))).toEither.left.map(InBackground.message)
       }
-    case Server(_, base, model) => Right(LocalAI.remotePrompt(base, model, text, () => secrets.read(base), patience.toMillis.toInt))
+    case Server(_, base, model) => Right(LocalAI.remotePrompt(base, model, text, () => secrets.read(base), server.toMillis.toInt))
 
-  /** Most refusals mean that the AI wants its user to sign in again, and only the user can do that. */
+  /** The reason comes first, in one line when the program names it. */
   def refusal(ai: Ai, output: String): String = ai match
     case Program(kind) =>
+      val named = output.linesIterator.map(_.trim).filter(_.startsWith("ERROR:")).map(_.stripPrefix("ERROR:").trim).toVector.distinct
       val signIn = "(?i)\\b(401|unauthori[sz]ed|authenticat\\w*|log ?in|sign ?in)\\b".r.findFirstIn(output).nonEmpty
-      s"${kind.displayName} could not answer." +
-        (if signIn then s" It asks you to sign in: open a terminal, run ${kind.executableName} and follow its steps. Then try again here." else "") + "\n\n" + output.take(1500)
+      s"${kind.displayName} could not answer" + (if named.nonEmpty then ": " + named.mkString(" ") else ".") +
+        (if signIn then s" It asks you to sign in: open a terminal, run ${kind.executableName}" + (if kind == CliKind.Claude then ", type /login" else "") + " and follow its steps. Then try again here." else "") +
+        (if named.nonEmpty then "" else "\n\n" + output.takeRight(1500))
     case Server(name, _, _) => s"$name could not answer.\n\n" + output.take(1500)
 
 /** Keys of servers. They live in the protected store of the system, or in memory until Studio closes when there is none. */

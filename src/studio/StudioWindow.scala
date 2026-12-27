@@ -25,6 +25,9 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   private val ui = Ui(() => root)
   private val launcher = Launcher(requests, () => Option(prefs.get("aivrelon", null)).map(Path.of(_)).filter(Files.isRegularFile(_)))
   private val status = label("Ready", "muted small")
+  private val log = javafx.scene.control.TextArea()
+  private var journal = Option.empty[Journal]
+  private val heartbeat = javafx.animation.Timeline(javafx.animation.KeyFrame(javafx.util.Duration.seconds(1), _ => beat()))
   private val plugins = ListView[Path]()
   private val center = StackPane()
 
@@ -65,6 +68,17 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   private val clock = Timeline(KeyFrame(Duration.seconds(1), _ => watch()))
 
   private def say(text: String): Unit = status.setText(text)
+
+  private def note(line: String): Unit = log.appendText(java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")) + "  " + line + "\n")
+  private def beat(): Unit = journal.foreach { now =>
+    now.take().foreach(note)
+    say(now.status)
+  }
+  private def finished(outcome: String): Unit =
+    heartbeat.stop()
+    journal.foreach(_.take().foreach(note))
+    journal = None
+    note(outcome)
   private def fail(headline: String, text: String): Unit = ui.error(headline, text, stage)
 
   // Window
@@ -73,9 +87,20 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     root.getStyleClass.addAll("root", "app-root", "studio")
     root.setLeft(side())
     root.setCenter(center)
-    val bar = row(status)
+    log.setEditable(false)
+    log.setWrapText(true)
+    log.setPrefRowCount(5)
+    log.setMinHeight(96)
+    log.setAccessibleText("What the AI is doing")
+    log.visibleProperty().bind(log.textProperty().isNotEmpty)
+    log.managedProperty().bind(log.visibleProperty())
+    val hide = button("Hide log")(log.clear())
+    hide.visibleProperty().bind(log.visibleProperty().and(busy.not))
+    hide.managedProperty().bind(hide.visibleProperty())
+    heartbeat.setCycleCount(javafx.animation.Animation.INDEFINITE)
+    val bar = row(status, space(), hide)
     bar.getStyleClass.add("window-footer")
-    root.setBottom(bar)
+    root.setBottom(VBox(log, bar))
     val screen = javafx.stage.Screen.getPrimary.getVisualBounds
     val scene = Scene(root, 1240.0.min(screen.getWidth - 40), 800.0.min(screen.getHeight - 40))
     scene.getStylesheets.addAll(StudioWindow.styles*)
@@ -574,21 +599,26 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       if target.nonEmpty then bubble("YOU", text, "user")
       val prompt = Assistant.prompt(text.trim, target, if target.isEmpty then Vector.empty else earlier, report.filter(r => target.nonEmpty && !r.ok).map(_.toString), port)
       busy.set(true)
-      say(kind.title + " is working. This can take a few minutes.")
-      Ai.ask(kind, prompt, secrets) match
+      val followed = Journal(kind.title, prompt.length)
+      journal = Some(followed)
+      log.clear()
+      heartbeat.playFromStart()
+      beat()
+      Ai.ask(kind, prompt, secrets, followed.heard) match
         case Left(reason) => answered(Left(reason), text, target, kind, port)
         case Right(started) =>
           request = Some(started)
           started.result.whenComplete((result, error) => Platform.runLater(() => answered(
             if error != null then Left(Ai.refusal(kind, InBackground.message(error)))
             else if result.cancelled then Left("Stopped.")
-            else if result.timedOut then Left(kind.title + " did not finish in ten minutes.")
+            else if result.timedOut then Left(kind.title + " said nothing for twenty minutes, so it was stopped.")
             else if result.exitCode != 0 || result.stdout.trim.isEmpty then Left(Ai.refusal(kind, result.combinedOutput))
             else Assistant.parse(result.stdout, target).flatMap(answer => port.fold(Right(answer))(Porting.merge(answer, _))), text, target, kind, port)))
 
   private def answered(outcome: Either[String, Answer], text: String, target: Option[Workspace], kind: Ai, port: Option[PortSource]): Unit =
     busy.set(false)
     request = None
+    finished(outcome.fold(_.linesIterator.nextOption().getOrElse(""), answer => s"${kind.title} answered with ${answer.changes.size} files."))
     if target == project then
       outcome match
         case Left(reason) =>

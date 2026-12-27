@@ -22,11 +22,17 @@ enum CliKind(val displayName: String, val executableName: String):
         .filter(json => json.has("role") && json.get("role").getAsString == "assistant")
         .flatMap(json => Try(json.get("content").getAsString).toOption).filter(_.nonEmpty).toVector
       if said.isEmpty then output else said.mkString("\n")
+    case CliKind.Claude =>
+      // Live output is one JSON line for every step, and the last one holds the whole answer.
+      if !output.startsWith("{\"type\":") then output
+      else output.linesIterator.filter(_.contains("\"result\"")).flatMap(line => Try(com.google.gson.JsonParser.parseString(line).getAsJsonObject).toOption)
+        .filter(json => json.has("type") && json.get("type").getAsString == "result")
+        .flatMap(json => Try(json.get("result").getAsString).toOption).toVector.lastOption.getOrElse(output)
     case _ => output
 
   def versionCommand(executable: String): Seq[String] = Seq(executable, "--version")
   /** Answers one text from standard input, without tools: the text may contain code that somebody else wrote. */
-  def promptCommand(executable: String): Seq[String] = this match
+  def promptCommand(executable: String, live: Boolean = false): Seq[String] = this match
     case CliKind.ChatGPT =>
       Seq(executable, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
         "--sandbox", "read-only", "--no-subagents", "--no-read-memories", "--web-search", "disabled",
@@ -34,7 +40,8 @@ enum CliKind(val displayName: String, val executableName: String):
     case CliKind.Kimi => 
       // As text Kimi indents every line of its answer, so the exact text is taken from JSON.
       Seq(executable, "--agent-file", CliRunner.agentFile, "--prompt", "--stdin", "--output-format", "stream-json")
-    case CliKind.Claude => Seq(executable, "--print", "--output-format", "text", "--permission-mode", "plan", "--tools", "")
+    case CliKind.Claude => Seq(executable, "--print", "--output-format") ++
+      (if live then Seq("stream-json", "--verbose", "--include-partial-messages") else Seq("text")) ++ Seq("--permission-mode", "plan", "--tools", "")
 
 object CliLocator:
   private val cache = new ConcurrentHashMap[CliKind, Option[String]]()
@@ -105,11 +112,24 @@ object CliRunner:
     all.foreach(_.destroy())
     java.util.concurrent.CompletableFuture.delayedExecutor(patience, TimeUnit.MILLISECONDS).execute(() => all.filter(_.isAlive).foreach(_.destroyForcibly()))
 
+  /** Sees everything a program says, as it says it. */
+  private final class Heard(stream: java.io.InputStream, heard: (Array[Byte], Int, Int) => Unit) extends java.io.FilterInputStream(stream):
+    override def read(): Int =
+      val one = super.read()
+      if one >= 0 then heard(Array(one.toByte), 0, 1)
+      one
+    override def read(into: Array[Byte], from: Int, length: Int): Int =
+      val count = super.read(into, from, length)
+      if count > 0 then heard(into, from, count)
+      count
+
   val agentFile = "aivrelon-agent.md"
   /** Kimi has no switch that turns its tools off, but an agent with an empty list of tools has none. */
   private val agent = "---\nname: aivrelon-text\ndescription: Answers with text only\ntools: []\n---\nYou answer with text only. You have no tools.\n"
 
-  def prompt(kind: CliKind, executable: String, text: String, timeout: Duration = 120.seconds, environment: Map[String, String] = Map.empty): CliExecution =
+  /** With `watch` the program is asked to say what it does while it works. `silence` ends one that says nothing for so long. */
+  def prompt(kind: CliKind, executable: String, text: String, timeout: Duration = 120.seconds, environment: Map[String, String] = Map.empty,
+      silence: Option[Duration] = None, watch: Option[(String, Boolean) => Unit] = None): CliExecution =
     val directory = Files.createTempDirectory("aivrelon-chat-")
     def clean(): Unit =
       Try(Files.deleteIfExists(directory.resolve(agentFile)))
@@ -117,7 +137,10 @@ object CliRunner:
       ()
     try
       if kind == CliKind.Kimi then Files.writeString(directory.resolve(agentFile), agent)
-      val task = start(kind.promptCommand(executable), directory, timeout, environment, Some(text), read = kind.answer)
+      // Live output of Claude repeats the answer piece by piece: the pieces are watched but not kept, or a long answer would not fit.
+      val pieces = kind == CliKind.Claude && watch.nonEmpty
+      val task = start(kind.promptCommand(executable, watch.nonEmpty), directory, timeout, environment, Some(text), read = kind.answer, silence = silence, watch = watch,
+        onLine = Option.when(pieces)((_: String) => ()), keep = line => !pieces || !line.startsWith("{\"type\":\"stream_event\""))
       task.result.whenComplete((_, _) => clean())
       task
     catch case error: Exception =>
@@ -131,7 +154,10 @@ object CliRunner:
       environment: Map[String, String] = Map.empty,
       input: Option[String] = None,
       onLine: Option[String => Unit] = None,
-      read: String => String = identity
+      read: String => String = identity,
+      silence: Option[Duration] = None,
+      watch: Option[(String, Boolean) => Unit] = None,
+      keep: String => Boolean = _ => true
   ): CliExecution =
     val builder = new ProcessBuilder(command.asJava)
     builder.directory(workingDirectory.toFile)
@@ -143,16 +169,21 @@ object CliRunner:
       finally stream.close()
     , executor))
     val cancelled = AtomicBoolean(false)
+    val heardAt = java.util.concurrent.atomic.AtomicLong(System.nanoTime)
+    def heard(stream: java.io.InputStream, error: Boolean): java.io.InputStream = Heard(stream, (bytes, from, count) =>
+      heardAt.set(System.nanoTime)
+      watch.foreach(tell => Try(tell(String(bytes, from, count, java.nio.charset.StandardCharsets.UTF_8), error))))
     val stdout = CompletableFuture.supplyAsync(() => onLine match
-      case None => text(process.getInputStream)
+      case None => text(heard(process.getInputStream, false))
       case Some(receive) =>
-        val reader = process.inputReader(java.nio.charset.StandardCharsets.UTF_8)
+        val reader = java.io.BufferedReader(java.io.InputStreamReader(heard(process.getInputStream, false), java.nio.charset.StandardCharsets.UTF_8))
         val kept = StringBuilder()
         var full = false
         // An answer of an AI is one long line of JSON, so a line may be long here, but not endless.
         Lines.of(reader, most).foreach { line =>
           receive(line)
-          if !full && kept.length + line.length <= most then
+          if !keep(line) then ()
+          else if !full && kept.length + line.length <= most then
             if kept.nonEmpty then kept += '\n'
             kept ++= line
           else if !full then
@@ -161,9 +192,16 @@ object CliRunner:
         }
         kept.toString
     , executor)
-    val stderr = CompletableFuture.supplyAsync(() => text(process.getErrorStream), executor)
+    val stderr = CompletableFuture.supplyAsync(() => text(heard(process.getErrorStream, true)), executor)
     val result = CompletableFuture.supplyAsync(() =>
-      val completed = process.waitFor(timeout.toMillis, TimeUnit.MILLISECONDS)
+      val completed = silence match
+        case None => process.waitFor(timeout.toMillis, TimeUnit.MILLISECONDS)
+        case Some(quiet) =>
+          val begun = System.nanoTime
+          var done = false
+          while !done && System.nanoTime - begun < timeout.toNanos && System.nanoTime - heardAt.get < quiet.toNanos do
+            done = process.waitFor(500, TimeUnit.MILLISECONDS)
+          done
       if !completed then
         end(process, 250)
         process.waitFor(2, TimeUnit.SECONDS)
