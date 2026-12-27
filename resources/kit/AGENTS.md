@@ -23,6 +23,7 @@ When the person gives you the source code of a JetBrains plugin to port, read `P
 - Never send code or other data of the person to the internet, delete files or install software, unless the person asked for exactly that. Say clearly in `description` when a plugin does.
 - Never add a library when the standard library is enough. Everything the script needs must be in this folder.
 - Never read or change project files directly from a script. Use `read` and `edit`: then unsaved text is seen and Undo works.
+- The exception: a file that is not text, such as a database or a picture, cannot come through `read`. A script may read such a file itself, only for reading (SQLite: `file:...?mode=ro`), only inside `project`, with `files.read` in `permissions`. Say so to the person.
 
 ## Simple plugins
 
