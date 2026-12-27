@@ -301,6 +301,7 @@ Every event also has the state of the editor:
 | `text` | The whole text. | yes |
 | `selection` | The selected text or "". | yes |
 | `line` | Line of the cursor, from 1. | yes |
+| `column` | Place of the cursor in its line, from 1. With "line" it says which word the cursor is on. | yes |
 | `project` | Full path of the project folder. Missing without a project. | yes |
 
 ### Actions

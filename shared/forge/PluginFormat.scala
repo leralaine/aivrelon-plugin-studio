@@ -172,6 +172,7 @@ object PluginFormat:
     ("text", true, "The whole text.", "Весь текст."),
     ("selection", true, "The selected text or \"\".", "Выделенный текст или пустая строка."),
     ("line", true, "Line of the cursor, from 1.", "Строка курсора, считая с 1."),
+    ("column", true, "Place of the cursor in its line, from 1. With \"line\" it says which word the cursor is on.", "Место курсора в строке, считая с 1. Вместе с `line` показывает, на каком слове стоит курсор."),
     ("project", true, "Full path of the project folder. Missing without a project.", "Полный путь папки проекта. Нет поля, если проект не открыт."))
 
   def item(name: String): PluginShape = items.find(_.name == name).get

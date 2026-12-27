@@ -7,7 +7,7 @@ import scala.concurrent.duration.*
 import scala.util.Try
 
 /** What the editor shows right now. */
-case class EditorState(file: Option[String], language: String, version: Int, text: String, selection: String, line: Int, project: Option[Path])
+case class EditorState(file: Option[String], language: String, version: Int, text: String, selection: String, line: Int, project: Option[Path], column: Int = 1)
 
 /** What scripts can reach in the window. Everything is called on the interface thread; Left explains a refusal. */
 trait PluginHost:
@@ -163,6 +163,7 @@ final class PluginScripts(host: PluginHost, onUi: Runnable => Unit, answer: Fini
       json.addProperty("text", state.text)
       json.addProperty("selection", state.selection)
       json.addProperty("line", state.line)
+      json.addProperty("column", state.column)
       state.project.foreach(root => json.addProperty("project", root.toString))
     json
 
