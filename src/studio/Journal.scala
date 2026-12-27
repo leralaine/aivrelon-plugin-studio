@@ -16,6 +16,7 @@ final class Journal(name: String, sent: Int, now: () => Long = () => System.curr
   private val lines = mutable.Queue(f"Sent $sent%,d characters to $name. Waiting for the answer.")
 
   private def say(line: String): Unit = lines.enqueue(line.take(300))
+  if name == "Kimi" then say("Kimi sends its answer in one piece, so nothing is received until it has finished.")
 
   def heard(chunk: String, error: Boolean): Unit = synchronized {
     last = now()
