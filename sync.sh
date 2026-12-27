@@ -7,7 +7,7 @@ CHECK=0; [[ "${1:-}" == "--check" ]] && { CHECK=1; shift; }
 FROM="${1:-$ROOT/../aivrelon}"
 TO="$ROOT"; (( CHECK )) && TO="$(mktemp -d)"
 SHARED=(AiAccess AppMenu BuildAndThemes CodeServer CSharp EditorIntelligence JetBrainsImport JsonContracts Launch LocalAI Models PluginBuild PluginCheck PluginCommands PluginFormat PluginManifest
-  PluginPage PluginPanel PluginScript PluginScripts PluginStore PluginTry Services Snippets Theme Ui UiText KotlinHome Lines PluginSource PluginRepositories Problems Waiting Lexer)
+  PluginPage PluginPanel PluginScript PluginScripts PluginStore PluginTry Services Snippets Theme Ui UiText KotlinHome Lines PluginSource PluginRepositories Problems Waiting Lexer MacAccessibility)
 rm -rf "$TO/shared/forge" "$TO/shared/aivrelon" "$TO/resources/kit" "$TO/resources/examples"
 mkdir -p "$TO/shared/forge" "$TO/resources/kit" "$TO/resources/examples"
 for name in $SHARED; do cp "$FROM/src/forge/$name.scala" "$TO/shared/forge/"; done

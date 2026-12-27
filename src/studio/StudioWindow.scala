@@ -117,6 +117,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     refreshPlugins()
     findProviders()
     stage.show()
+    // Without it macOS takes every button for disabled.
+    scala.util.Try(forge.MacAccessibility.install())
     clock.setCycleCount(javafx.animation.Animation.INDEFINITE)
     clock.play()
 

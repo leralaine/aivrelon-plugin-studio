@@ -192,6 +192,7 @@
 .side-content .related-file { -fx-padding: 3px 26px; }
 .symbol { -fx-text-fill: -forge-text-soft; -fx-font-weight: bold; }
 .module-squircle { -fx-fill: -forge-module-color; }
+.card.compact-row { -fx-padding: 6px 12px; }
 .module-glyph { -fx-font-size: 1.3em; -fx-font-weight: bold; -fx-text-fill: #17211e; }
 .status-pill { -fx-padding: 1px 8px; -fx-background-color: -forge-control; -fx-background-radius: 9px; -fx-font-size: 0.85em; -fx-font-weight: bold; -fx-text-fill: -forge-muted; }
 .status-pill.success { -fx-text-fill: -forge-success; }
