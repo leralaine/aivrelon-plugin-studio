@@ -188,6 +188,11 @@ object CompletionEngine:
     else identifier.findAllMatchIn(code).filterNot(found => found.start < caret && found.end >= caret).map(_.matched).filter(word => word != typed && rank(word, typed).nonEmpty)
       .take(2000).toVector.distinct.take(30).map(word => Completion(word, word, "in this file"))
 
+  private val declaring = "(^|[^\\w.])(class|object|trait|def|val|var|enum|fun|record|interface|struct|type|given|fn|func)\\s+$".r
+
+  /** A new name is being made up, so there is nothing to offer. `before` is the line up to where the word starts. */
+  def naming(before: String): Boolean = declaring.findFirstIn(before).nonEmpty
+
   /** Nothing is offered by itself inside a comment or a string. `before` is the line up to the cursor. */
   def inText(language: Language, before: String): Boolean =
     var quote = 0.toChar
@@ -223,7 +228,34 @@ object CompletionEngine:
     else None
 
 object DiagnosticsEngine:
-  def analyze(code: String): Vector[Diagnostic] = analyze(code, code)
+  def analyze(code: String): Vector[Diagnostic] = analyze(code, blank(code))
+
+  private val character = "'(\\\\u[0-9a-fA-F]{4}|\\\\.|[^\\\\'\n])'".r.pattern
+
+  /** The text with strings in three quotes and single characters turned into spaces: what they hold is not code. */
+  def blank(code: String): String =
+    val read = code.toCharArray
+    def hide(from: Int, to: Int): Unit = (from until to).foreach(at => if read(at) != '\n' then read(at) = ' ')
+    val single = character.matcher(code)
+    var i = 0
+    while i < code.length do
+      if code.startsWith("\"\"\"", i) then
+        var end = code.indexOf("\"\"\"", i + 3)
+        if end < 0 then i += 3
+        else
+          end += 3
+          while end < code.length && code(end) == '"' do end += 1
+          hide(i, end)
+          i = end
+      else if code(i) == '"' then
+        i += 1
+        while i < code.length && code(i) != '"' && code(i) != '\n' do i += (if code(i) == '\\' then 2 else 1)
+        i += 1
+      else if code(i) == '\'' && single.region(i, code.length).lookingAt() then
+        hide(i, single.end)
+        i = single.end
+      else i += 1
+    String(read)
   /** Looks at brackets and quotes. `read` is the code without comments and strings when it is known. */
   def analyze(code: String, read: String): Vector[Diagnostic] =
     val stack = mutable.Stack.empty[(Char, Int, Int)]

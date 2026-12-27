@@ -65,14 +65,21 @@ object PlatformTools:
   /** Where Linux puts programs that a desktop session does not always have in its PATH. */
   private def linuxFolders: Vector[String] = if !linux then Vector.empty
     else Vector(".local/bin", ".npm-global/bin", "go/bin").map(sys.props("user.home") + "/" + _) :+ "/usr/local/go/bin"
+  /** On Windows npm puts a bare shell script beside the .cmd file. Windows cannot start it, so only .exe and .cmd count. */
   def executableNames(name: String): Seq[String] =
-    if windows && !name.toLowerCase.endsWith(".exe") then Seq(name+".exe",name) else Seq(name)
+    if !windows then Seq(name)
+    else if name.toLowerCase.endsWith(".exe") || name.toLowerCase.endsWith(".cmd") then Seq(name)
+    else Seq(name+".exe", name+".cmd")
   val search = (Option(System.getenv("PATH")).getOrElse("").split(java.io.File.pathSeparator).toVector ++
     (if windows then Vector.empty else Vector("/opt/homebrew/bin","/usr/local/bin","/usr/bin","/bin",
       sys.props("user.home") + "/.cargo/bin",sys.props("user.home") + "/.sdkman/candidates/kotlin/current/bin",
-      "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin","/usr/local/share/dotnet","/usr/share/dotnet",sys.props("user.home") + "/.dotnet")) ++
+      "/Applications/IntelliJ IDEA.app/Contents/plugins/Kotlin/kotlinc/bin",
+      "/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin","/usr/local/share/dotnet","/usr/share/dotnet",sys.props("user.home") + "/.dotnet")) ++
     linuxFolders ++
-    Vector(sys.props("user.home") + java.io.File.separator + ".dotnet" + java.io.File.separator + "tools")).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
+    Vector(sys.props("user.home") + java.io.File.separator + ".dotnet" + java.io.File.separator + "tools") ++ toolFolders).filter(s => s.nonEmpty && Try(Path.of(s).isAbsolute).getOrElse(false)).distinct
+  /** The .tools folder beside the program's sources, where aivrelon keeps the tools it installs (for example scala-cli). */
+  private def toolFolders: Vector[String] =
+    Vector(sys.env.get("AIVRELON_HOME"), Option(System.getProperty("user.dir"))).flatten.map(home => Path.of(home, ".tools").toString)
   /** A program named by its path inside a folder. Windows looks for it beside aivrelon instead, so the whole path is said. */
   def inside(folder: Path, name: String): String =
     if (name.contains('/') || name.contains(java.io.File.separatorChar)) && !Path.of(name).isAbsolute then folder.resolve(name).normalize.toString else name

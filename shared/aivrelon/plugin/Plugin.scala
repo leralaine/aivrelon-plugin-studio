@@ -65,6 +65,10 @@ trait PluginContext:
   /** Replaces the text of the open file. The user can undo it. */
   def replaceText(text: String): Unit
   def replaceSelection(text: String): Unit
+  /** Saves the changed files after asking the user; false when the user refused. Call it before reading or writing files yourself. */
+  def saveAll(): Boolean
+  /** Call it after writing files of the project yourself: the open ones are read again from the disk. */
+  def filesChanged(): Unit
 
   // Other
 

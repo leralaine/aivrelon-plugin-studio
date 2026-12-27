@@ -46,7 +46,8 @@ case class PluginManifest(
     jar: Option[String],
     entryClass: Option[String],
     icon: Option[String],
-    declared: Set[PluginPermission]
+    declared: Set[PluginPermission],
+    source: Option[PluginSource] = None
 ):
   val level: PluginLevel =
     if jar.nonEmpty then PluginLevel.FullAccess else if main.nonEmpty then PluginLevel.Script else PluginLevel.Simple
@@ -104,6 +105,8 @@ object PluginManifest:
       val main = file("main")
       val jar = file("jar")
       val entry = reader.optional("class")
+      val source = reader.obj("source").flatMap(sourceOf)
+      if source.exists(_.build == "javac") && jar.isEmpty then reader.fail("jar", "Name the jar that the Java files in \"src\" become, for example \"my-plugin.jar\".")
       if jar.nonEmpty && entry.isEmpty then reader.fail("class", "Add the class to start, for example \"example.MyPlugin\".")
       if entry.nonEmpty && jar.isEmpty then reader.fail("jar", "Add the .jar file that contains the class.")
       if main.nonEmpty && jar.nonEmpty then reader.fail("main", "Use either \"main\" for a script or \"jar\" for full access, not both.")
@@ -125,7 +128,7 @@ object PluginManifest:
       val manifest = PluginManifest(
         id, reader.text("name", 60), version, reader.optional("description", 300).getOrElse(""), reader.optional("author", 80).getOrElse(""),
         reader.objects("commands").map(command(_, main.nonEmpty || jar.nonEmpty)), reader.objects("snippets").map(snippet), reader.objects("themes").map(theme),
-        main, runtime, heard.toSet, jar, entry, file("icon"), permissions)
+        main, runtime, heard.toSet, jar, entry, file("icon"), permissions, source)
       def unique(field: String, ids: Vector[String]): Unit =
         ids.filter(_.nonEmpty).diff(ids.distinct).distinct.foreach(id => reader.fail(field, s"\"$id\" is used more than once."))
       unique("commands", manifest.commands.map(_.id))
@@ -135,6 +138,19 @@ object PluginManifest:
         reader.fail("", "The plugin does nothing yet. Add \"commands\", \"snippets\", \"themes\", \"main\" or \"jar\".")
       if problems.isEmpty then Right(manifest) else Left(problems.toVector.distinct)
     }
+
+  /** The source block. Its mistakes are named as source.<field>. */
+  private def sourceOf(reader: Reader): Option[PluginSource] =
+    reader.only(PluginFormat.source.keys)
+    val repository = reader.text("repository", 200)
+    if repository.nonEmpty then PluginSource.repositoryProblem(repository).foreach(reader.fail("repository", _))
+    val ref = reader.text("ref", 200)
+    if ref.nonEmpty && !PluginSource.validRef(ref) then reader.fail("ref", "Use a tag, a branch or a commit without spaces, for example \"v1.2.0\".")
+    val build = reader.text("build", 20)
+    if build.nonEmpty then reader.oneOf("build", build, PluginSource.builds)
+    val platforms = reader.texts("platforms", 3)
+    platforms.zipWithIndex.foreach((name, index) => reader.oneOf(s"platforms[$index]", name, PluginSource.systems))
+    Some(PluginSource(repository, ref, build, platforms))
 
   private def command(reader: Reader, script: Boolean): PluginCommand =
     reader.only(PluginFormat.command.keys)
@@ -294,6 +310,11 @@ object PluginManifest:
     def tables(key: String, limit: Int): Vector[Vector[String]] = array(key, limit).zipWithIndex.map {
       case (row: JsonArray, _) if row.asScala.forall(string(_).isDefined) => row.asScala.toVector.take(20).map(_.getAsString.take(1000))
       case (_, index) => fail(s"$key[$index]", "Write a list of texts."); Vector.empty
+    }
+    /** One object, for example "source". Its own mistakes are named with the path to it. */
+    def obj(key: String): Option[Reader] = Option(json.get(key)).flatMap {
+      case value: JsonObject => Some(Reader(value, if path.isEmpty then key else s"$path.$key", problems))
+      case _ => fail(key, "Write an object in curly brackets."); None
     }
     def objects(key: String, limit: Int = 200): Vector[Reader] = array(key, limit).zipWithIndex.flatMap {
       case (value: JsonObject, index) => Some(Reader(value, if path.isEmpty then s"$key[$index]" else s"$path.$key[$index]", problems))

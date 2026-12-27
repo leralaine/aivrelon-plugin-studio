@@ -7,6 +7,6 @@
   "jar": "plugin.jar",
   "class": "example.FocusMode",
   "commands": [
-    { "id": "toggle", "title": "Focus mode", "show": ["search"], "shortcut": "Shortcut+Shift+F" }
+    { "id": "toggle", "title": "Focus mode", "show": ["search"], "shortcut": "Shortcut+Shift+Alt+F" }
   ]
 }

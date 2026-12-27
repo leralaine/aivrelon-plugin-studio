@@ -106,7 +106,7 @@ object Theme:
         "popup-shadow" -> Color.color(0,0,0,.30),
         "text" -> text, "text-soft" -> soft, "muted" -> muted,
         "console" -> alpha(if p.light then Color.WHITE else Color.web("#0c1229"),if p.light then .28 else .34),
-        "code-bg" -> code, "code-text" -> codeText, "code-muted" -> alpha(codeText,.58), "code-line" -> alpha(codeText,.05),
+        "code-bg" -> code, "code-gutter" -> Color.color(code.getRed,code.getGreen,code.getBlue), "code-text" -> codeText, "code-muted" -> alpha(codeText,.58), "code-line" -> alpha(codeText,.05),
         "syn-keyword" -> syntax("keyword","#e59aff","#8a2fb0"), "syn-number" -> syntax("number","#b8adff","#5a45c8"),
         "syn-type" -> syntax("type","#7edaff","#0b6a94"), "syn-call" -> syntax("call","#76f2ce","#0b6e54"),
         "syn-string" -> syntax("string","#ffde81","#8a5a00"), "syn-comment" -> syntax("comment","#a2afcf","#5d6684"),

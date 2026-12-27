@@ -10,6 +10,7 @@ enum BuildTool(val displayName: String, val executable: String, val descriptor: 
   case Cargo extends BuildTool("Cargo", "cargo", "Cargo.toml")
   case Python extends BuildTool("Python", "python3", "pyproject.toml")
   case DotNet extends BuildTool(".NET", "dotnet", "a .sln, .slnx or .csproj file")
+  case ScalaCli extends BuildTool("Scala CLI", "scala-cli", "project.scala")
 
 enum PythonFramework(val title: String):
   case Django extends PythonFramework("Django")
@@ -41,6 +42,7 @@ object BuildService:
     case BuildTool.Gradle => Files.isRegularFile(project.resolve("build.gradle")) || Files.isRegularFile(project.resolve("build.gradle.kts"))
     case BuildTool.Python => Files.isRegularFile(project.resolve("pyproject.toml")) || Files.isRegularFile(project.resolve("requirements.txt"))
     case BuildTool.DotNet => Option(project.toFile.list()).exists(_.exists(name => Set("sln", "slnx", "csproj")(name.split('.').last)))
+    case BuildTool.ScalaCli => Files.isRegularFile(project.resolve(tool.descriptor)) || Option(project.toFile.list()).exists(_.exists(_.endsWith(".scala")))
     case _ => Files.isRegularFile(project.resolve(tool.descriptor))
 
   def command(tool: BuildTool, task: BuildTask, executable: String): Seq[String] = (tool, task) match
@@ -70,6 +72,11 @@ object BuildService:
     case (BuildTool.Python, BuildTask.Test) => Seq(executable, "-m", "pytest")
     case (BuildTool.Python, BuildTask.Run) => Seq(executable, "app.py")
     case (BuildTool.DotNet, BuildTask.Configure) => Seq(executable, "restore")
+    case (BuildTool.ScalaCli, BuildTask.Configure) => Seq(executable, "version")
+    case (BuildTool.ScalaCli, BuildTask.Clean) => Seq(executable, "clean", ".")
+    case (BuildTool.ScalaCli, BuildTask.Build) => Seq(executable, "compile", ".")
+    case (BuildTool.ScalaCli, BuildTask.Test) => Seq(executable, "test", ".")
+    case (BuildTool.ScalaCli, BuildTask.Run) => Seq(executable, "run", ".")
     case (BuildTool.DotNet, task) => Seq(executable, task.productPrefix.toLowerCase)
 
 case class ThemeDefinition(

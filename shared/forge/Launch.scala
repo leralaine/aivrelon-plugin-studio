@@ -45,9 +45,10 @@ object EntryPoint:
         val src = noise.replaceAllIn(f.code," ")
         val pkg = """(?m)^\s*package\s+([\w.]+)\s*;""".r.findFirstMatchIn(src).map(_.group(1) + ".").getOrElse("")
         val cls = """\b(?:class|record|enum|interface)\s+(\w+)""".r.findFirstMatchIn(src).map(_.group(1)).getOrElse(n.stripSuffix(".java"))
-        List(Seq("javac","-d",".",n),Seq("java","-cp",".",pkg + cls))
-      case Language.Kotlin => List(Seq("kotlinc",n,"-include-runtime","-d","program.jar"), Seq("java","-jar","program.jar"))
-      case Language.Scala => List(Seq(ScalaHome.name, "run", n, "--server=false"))
+        List(Seq("javac","-d",".",n),Seq("java","-Dstdout.encoding=UTF-8","-Dstderr.encoding=UTF-8","-cp",".",pkg + cls))
+      case Language.Kotlin => List(KotlinHome.compile(Seq(n,"-include-runtime","-d","program.jar")), Seq("java","-Dstdout.encoding=UTF-8","-Dstderr.encoding=UTF-8","-jar","program.jar"))
+      // The Java on this computer runs the program; without --jvm system Scala CLI downloads its own JDK first.
+      case Language.Scala => List(Seq(ScalaHome.name, "run", n, "--server=false", "--jvm", "system"))
       case Language.Go => List(Seq("go","build","-o",run.head.stripPrefix("./"),n), run)
       case Language.Rust => List(Seq("rustc",n,"-o",run.head.stripPrefix("./")), run)
       case Language.Python => List(Seq(PythonHome.name,"-u",n))
@@ -92,7 +93,7 @@ object InPlace:
       Some(home -> Vector(Vector(PythonHome.of(home), "-u", home.relativize(path).toString)))
     // A build of sbt knows the whole project. Without it, Scala CLI takes the folder as it is.
     case Language.Scala if above(path.getParent, root, "build.sbt").nonEmpty => above(path.getParent, root, "build.sbt").map(_ -> Vector(Vector("sbt", "run")))
-    case Language.Scala => above(path.getParent, root, "project.scala").map(_ -> Vector(Vector(ScalaHome.name, "run", ".", "--server=false")))
+    case Language.Scala => above(path.getParent, root, "project.scala").map(_ -> Vector(Vector(ScalaHome.name, "run", ".", "--server=false", "--jvm", "system")))
     case Language.Go => above(path.getParent, root, "go.mod").map(_ => path.getParent -> Vector(Vector("go", "run", ".")))
     case Language.Rust => above(path.getParent, root, "Cargo.toml").filter(_.resolve("src/main.rs") == path).map(_ -> Vector(Vector("cargo", "run")))
     case Language.Swift => above(path.getParent, root, "Package.swift").map(_ -> Vector(Vector("swift", "run")))
@@ -115,11 +116,11 @@ object InPlace:
     Option.when(sources.size > 1)(file.language).collect {
       case Language.Java =>
         val out = built
-        Vector(Vector("javac", "-d", out.toString) ++ sources, Vector("java", "-cp", out.toString, JvmMain.name(file)))
+        Vector(Vector("javac", "-d", out.toString) ++ sources, Vector("java", "-Dstdout.encoding=UTF-8","-Dstderr.encoding=UTF-8","-cp", out.toString, JvmMain.name(file)))
       case Language.Kotlin =>
         val jar = built.resolve("program.jar").toString
-        Vector(Vector("kotlinc") ++ sources ++ Vector("-include-runtime", "-d", jar), Vector("java", "-cp", jar, JvmMain.name(file)))
-      case Language.Scala => Vector(Vector(ScalaHome.name, "run") ++ sources ++ Vector("--main-class", JvmMain.name(file), "--server=false"))
+        Vector(KotlinHome.compile(sources ++ Vector("-include-runtime", "-d", jar)), Vector("java", "-Dstdout.encoding=UTF-8","-Dstderr.encoding=UTF-8","-cp", jar, JvmMain.name(file)))
+      case Language.Scala => Vector(Vector(ScalaHome.name, "run") ++ sources ++ Vector("--main-class", JvmMain.name(file), "--server=false", "--jvm", "system"))
       case Language.Cpp =>
         val program = built.resolve(if PlatformTools.windows then "program.exe" else "program").toString
         Vector(Vector("c++", "-std=c++17") ++ sources ++ Vector("-o", program), Vector(program))
@@ -213,6 +214,8 @@ final class Supervisor(event: (String, String, String) => Unit):
       }
     )
   }
+  /** Sends a line of text to a running program's input. False when nothing is running under that name. */
+  def send(name: String, text: String): Boolean = synchronized { running.get(name).exists(_.write(text)) }
   def stop(name: String): Unit = synchronized { running.get(name).foreach(_.cancel()) }
   def stopAll(): Unit = synchronized { running.values.toList.foreach(_.cancel()) }
   def close(): Unit = synchronized {
@@ -224,13 +227,20 @@ final class Supervisor(event: (String, String, String) => Unit):
     val spec = plan.service
     @volatile var stopped = false
     @volatile private var child: Process = null
+    /** The program's input. It stays open while the program runs, so typed lines reach it. */
+    @volatile private var stdin: java.io.OutputStream = null
     private val ready = CompletableFuture[Boolean]()
     private val dir = Path.of(spec.directory)
     private var done = false
     def report(status: String, text: String = ""): Unit = event(spec.name, status, text)
+    /** Writes a line to the program's input. False when the program has no open input. */
+    def write(text: String): Boolean =
+      val out = stdin
+      out != null && Try { out.write((text + "\n").getBytes("UTF-8")); out.flush() }.isSuccess
     def finish(status: String, reason: String = ""): Unit = Supervisor.this.synchronized {
       if !done then
         done = true
+        Try(stdin.close())
         running.remove(spec.name)
         report(status, reason)
         ready.complete(false)
@@ -261,20 +271,34 @@ final class Supervisor(event: (String, String, String) => Unit):
           val cmd = executable(PlatformTools.inside(dir, args.head)) +: args.tail
           val builder = new ProcessBuilder(cmd.asJava).directory(dir.toFile).redirectErrorStream(true)
           PlatformTools.putPath(builder.environment(), path.mkString(java.io.File.pathSeparator))
+          // Python writes its prompts at once, so a typed answer follows the question on screen.
+          builder.environment().put("PYTHONUNBUFFERED", "1")
           val process = Supervisor.this.synchronized {
             if stopped then throw InterruptedException()
             report(if it.hasNext then "Compiling" else "Starting")
             child = builder.start()
+            stdin = child.getOutputStream
             child
           }
-          process.getOutputStream.close()
           if !it.hasNext && spec.gate == Gate.Started then signal()
-          Using.resource(process.inputReader()) { reader =>
-            var line = reader.readLine()
-            while line != null do
-              report("", line)
-              if spec.gate == Gate.Output && line.contains(spec.matchText) then signal()
-              line = reader.readLine()
+          Using.resource(process.inputReader(java.nio.charset.StandardCharsets.UTF_8)) { reader =>
+            val pending = StringBuilder()
+            def emit(text: String): Unit =
+              report("", text)
+              if spec.gate == Gate.Output && text.contains(spec.matchText) then signal()
+            // A prompt such as "First number: " has no line end, so a line is also shown when no more text is ready.
+            var code = reader.read()
+            while code != -1 do
+              if code == '\n' then
+                emit(pending.toString.stripSuffix("\r"))
+                pending.clear()
+              else pending.append(code.toChar)
+              // A line without an end is shown in pieces, so that it does not fill the memory.
+              if pending.nonEmpty && (!reader.ready() || pending.length >= Lines.longest) then
+                emit(pending.toString)
+                pending.clear()
+              code = reader.read()
+            if pending.nonEmpty then emit(pending.toString)
           }
           exit = process.waitFor()
         if stopped then finish("Stopped")

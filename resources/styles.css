@@ -204,13 +204,15 @@
 .editor-tabs { -fx-min-height: 42px; -fx-pref-height: 42px; -fx-max-height: 42px; }
 .editor-tabs .tab-label { -fx-graphic-text-gap: 8px; }
 .editor-shell { -fx-background-color: -forge-code-bg; }
+.line-hint { -fx-text-fill: -forge-code-muted; -fx-font-family: "Menlo"; -fx-font-size: 11px; }
 .prediction-bar { -fx-min-height: 30px; -fx-padding: 4px 14px; -fx-border-color: transparent transparent -forge-code-line transparent; }
 .prediction-bar .label { -fx-text-fill: -forge-code-muted; -fx-font-family: "Menlo"; -fx-font-size: 0.88em; }
 .code-area { -fx-background-color: transparent; -fx-font-family: "Menlo"; -fx-font-size: 1.12em; -fx-padding: 9px 0; }
 .code-area .paragraph-box { -fx-padding: 3px 0; }
 .code-area .paragraph-box:has-caret { -fx-background-color: -forge-code-line; }
 .code-area .paragraph-box .text { -fx-fill: -forge-code-text; -fx-font-family: "Menlo"; }
-.code-area .paragraph-box .lineno { -fx-background-color: transparent; -fx-font-family: "Menlo"; -fx-font-size: 13px; -fx-min-width: 52px; -fx-alignment: center-right; -fx-padding: 0 20px 0 12px; -fx-text-fill: -forge-code-muted; }
+.code-area .paragraph-box .lineno { -fx-background-color: -forge-code-gutter; -fx-font-family: "Menlo"; -fx-font-size: 13px; -fx-min-width: 52px; -fx-alignment: center-right; -fx-padding: 0 20px 0 12px; -fx-text-fill: -forge-code-muted; }
+.code-area .paragraph-box .blame { -fx-background-color: -forge-code-gutter; -fx-font-family: "Menlo"; -fx-font-size: 11px; -fx-min-width: 190px; -fx-pref-width: 190px; -fx-max-height: infinity; -fx-padding: 0 0 0 12px; -fx-text-fill: -forge-code-muted; }
 .code-area .paragraph-box .lineno .text { -fx-fill: -forge-code-muted; }
 .code-area .caret { -fx-stroke: -forge-accent; -fx-stroke-width: 1.5; }
 .code-area .main-selection, .code-area .selection { -fx-fill: -forge-selection; }
@@ -220,6 +222,8 @@
 .code-area .paragraph-box .call { -fx-fill: -forge-syn-call; }
 .code-area .paragraph-box .string { -fx-fill: -forge-syn-string; }
 .code-area .paragraph-box .comment { -fx-fill: -forge-syn-comment; }
+/* A name that breaks a naming convention: yellow and underlined. JavaFX draws no wavy line in text. Listed after the colours above, so it wins. */
+.code-area .paragraph-box .naming-warning { -fx-fill: -forge-warning; -fx-underline: true; }
 .code-area .has-error { -fx-background-color: rgba(255, 98, 104, 0.16); }
 .code-area .paragraph-box .imports-folded .text { -fx-fill: transparent; }
 .fold-chip { -fx-background-color: -forge-code-line; -fx-background-radius: 6px; -fx-text-fill: -forge-code-muted; -fx-font-family: "Menlo"; -fx-font-size: 12px; -fx-padding: 1px 8px; -fx-cursor: hand; }
@@ -227,6 +231,7 @@
 .code-area .paragraph-box .debug-line { -fx-background-color: rgba(255, 196, 77, 0.28); }
 .code-area .paragraph-box .lineno.breakpoint .text { -fx-fill: white; }
 .code-area .paragraph-box .lineno.breakpoint { -fx-background-color: -forge-danger; -fx-background-insets: 1px 14px 1px 8px; -fx-background-radius: 5px; -fx-text-fill: white; }
+.code-area .paragraph-box .lineno.breakpoint.conditional { -fx-background-color: #d98b1f; }
 .fold-mark { -fx-text-fill: -forge-code-muted; -fx-font-size: 12px; -fx-min-width: 12px; -fx-alignment: center; -fx-cursor: hand; }
 .fold-mark:hover { -fx-text-fill: -forge-code-text; }
 .fold-chip:hover { -fx-text-fill: -forge-code-text; }
@@ -254,6 +259,7 @@
 .bottom-tabs > .tab-content-area { -fx-background-color: -forge-console; }
 .tool-view { -fx-padding: 8px 12px; -fx-spacing: 8px; }
 .terminal-output, .terminal-input, .code-output { -fx-font-family: "Menlo"; }
+.terminal-sample { -fx-text-fill: -forge-code-text; }
 .terminal-output, .terminal-input { -fx-background-color: transparent; -fx-border-color: transparent; }
 .terminal-input { -fx-border-color: -forge-border transparent transparent transparent; -fx-border-radius: 0; -fx-background-radius: 0; }
 .code-output { -fx-background-color: -forge-console; }
@@ -303,3 +309,8 @@
 .sketch-side { -fx-background-color: -forge-control-hover; }
 .sketch-code { -fx-background-color: -forge-code-bg; }
 .sketch-line { -fx-background-color: -forge-code-muted; -fx-background-radius: 2px; }
+/* Which lines the tests ran: a strip beside the number. */
+.code-area .paragraph-box .coverage { -fx-min-width: 4px; -fx-pref-width: 4px; -fx-background-color: -forge-code-gutter; }
+.code-area .paragraph-box .coverage.covered { -fx-background-color: -forge-success; }
+.code-area .paragraph-box .coverage.partial { -fx-background-color: -forge-warning; }
+.code-area .paragraph-box .coverage.missed { -fx-background-color: -forge-danger; }

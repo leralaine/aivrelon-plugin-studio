@@ -20,6 +20,8 @@ object Ui:
     l
   def button(text: String, classes: String = "")(action: => Unit): Button =
     val b = Button(UiText(text))
+    // Names of files and methods stand on buttons: an underscore in them is a letter, not a keyboard shortcut.
+    b.setMnemonicParsing(false)
     b.getStyleClass.addAll(classes.split(" ").filter(_.nonEmpty)*)
     b.setMinWidth(Region.USE_PREF_SIZE)
     b.setOnAction(_ => action)
@@ -136,13 +138,14 @@ final class Ui(main: () => Parent):
   def error(headline: String, text: String, owner: Window = null): Unit =
     val d = dialog("Problem",headline,label(text,"wrap soft"),480,owner,ButtonType.CLOSE)
     d.show()
-  def prompt(headline: String, hint: String, action: String, initial: String = ""): Option[String] =
+  def prompt(headline: String, hint: String, action: String, initial: String = "", note: String = ""): Option[String] =
     val input = TextField(initial)
     input.setPromptText(hint)
     val ok = ButtonType(action,ButtonBar.ButtonData.OK_DONE)
-    val d = dialog(headline,headline,input,420,null,ButtonType.CANCEL,ok)
+    val content = if note.isEmpty then input else VBox(10, label(note,"muted small wrap"), input)
+    val d = dialog(headline,headline,content,if note.isEmpty then 420 else 520,null,ButtonType.CANCEL,ok)
     d.getDialogPane.lookupButton(ok).disableProperty().bind(input.textProperty().isEmpty)
-    d.setOnShown(_ => input.requestFocus())
+    d.setOnShown(_ => { input.requestFocus(); input.selectAll() })
     Option.when(d.showAndWait().orElse(ButtonType.CANCEL) == ok)(input.getText.trim).filter(_.nonEmpty)
 
 /** Runs work away from the interface thread and returns the outcome to it. */

@@ -27,6 +27,11 @@ object TextEdit:
   def spot(text: String, offset: Int): Spot =
     val before = text.substring(0, offset.max(0).min(text.length))
     Spot(before.count(_ == '\n'), before.length - before.lastIndexOf('\n') - 1)
+  /** How a text is indented: with spaces or not, and how many make one step. */
+  def indentation(text: String): (Boolean, Int) =
+    val lines = text.linesIterator.toVector
+    val steps = lines.map(_.takeWhile(_ == ' ').length).filter(_ > 1)
+    (!lines.exists(_.startsWith("\t")), steps.minOption.getOrElse(4))
   /** Every edit speaks of the text as it was, so the last one goes first. */
   def apply(text: String, edits: Vector[TextEdit]): String =
     val places = edits.zipWithIndex.map((edit, index) => (offset(text, edit.from), offset(text, edit.until), index, edit.text)).sortBy(place => (place._1, place._2, place._3))
@@ -44,7 +49,8 @@ case class ServerCompletion(label: String, insert: String, kind: String, detail:
 case class ServerProblem(from: Spot, until: Spot, message: String, code: String, severity: Int, source: String):
   /** Hints, such as an unused name, are not problems. */
   def serious: Boolean = severity <= 2
-case class ServerFix(title: String, edits: Map[Path, Vector[TextEdit]])
+/** A change the program offers. Some come with a command instead of edits: the program makes them when it is run. */
+case class ServerFix(title: String, edits: Map[Path, Vector[TextEdit]], command: Option[JsonObject] = None)
 case class ServerPlace(file: Path, at: Spot)
 
 /** A program that knows a language exactly. All answers come later; a lost program answers with nothing. */
@@ -62,6 +68,15 @@ trait CodeServer:
   def problems(file: Path): CompletableFuture[Vector[ServerProblem]]
   def fixes(file: Path, problem: ServerProblem): CompletableFuture[Vector[ServerFix]]
   def organize(file: Path, removeOnly: Boolean): CompletableFuture[Vector[TextEdit]]
+  /** Ways to rewrite a part of the file: extract, inline. */
+  def refactors(file: Path, from: Spot, until: Spot): CompletableFuture[Vector[ServerFix]] = CompletableFuture.completedFuture(Vector.empty)
+  def perform(fix: ServerFix): CompletableFuture[Map[Path, Vector[TextEdit]]] = CompletableFuture.completedFuture(fix.edits)
+  /** Names of parameters and types that are not written, on lines from `from` up to `until`. */
+  def hints(file: Path, from: Int, until: Int): CompletableFuture[Vector[(Spot, String)]] = CompletableFuture.completedFuture(Vector.empty)
+  /** Who calls the function at this place, with their names. */
+  def callers(file: Path, at: Spot): CompletableFuture[Vector[(String, ServerPlace)]] = CompletableFuture.completedFuture(Vector.empty)
+  /** The classes above and below the class at this place. */
+  def relatives(file: Path, at: Spot): CompletableFuture[Vector[(String, ServerPlace)]] = CompletableFuture.completedFuture(Vector.empty)
   def alive: Boolean
   def close(): Unit
 
@@ -96,7 +111,28 @@ final class ServerProcess(command: Vector[String], root: Path, environment: Map[
     val builder = ProcessBuilder(command*).directory(root.toFile)
     PlatformTools.putPath(builder.environment(), PlatformTools.search.mkString(java.io.File.pathSeparator))
     environment.foreach((name, value) => builder.environment().put(name, value))
-    builder.redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    builder.start()
+  /** The last words of the program on its error stream: they say why it failed. */
+  private val complaints = scala.collection.mutable.ArrayDeque.empty[String]
+  private val listener = Thread.ofPlatform().daemon().name("code-server-errors").start(() =>
+    Try {
+      val stream = process.getErrorStream
+      val line = java.io.ByteArrayOutputStream()
+      var next = stream.read()
+      while next >= 0 do
+        if next == '\n' then
+          complaints.synchronized {
+            complaints += line.toString(UTF_8).stripTrailing
+            if complaints.size > 40 then complaints.removeHead()
+          }
+          line.reset()
+        // A line without an end must not fill the memory.
+        else if line.size < 2000 then line.write(next)
+        next = stream.read()
+    })
+  def errors: String =
+    listener.join(500)
+    complaints.synchronized(complaints.mkString("\n"))
   private val output = process.getOutputStream
   // Writing waits when the program is busy, and the window must not wait with it.
   private val writer = java.util.concurrent.Executors.newSingleThreadExecutor(run => Thread.ofPlatform().daemon().name("code-server-writer").unstarted(run))
@@ -105,26 +141,40 @@ final class ServerProcess(command: Vector[String], root: Path, environment: Map[
       Try(JsonParser.parseString(text)).toOption.filter(_.isJsonObject).foreach(message => Try(received(message.getAsJsonObject))))
     catch case _: java.io.IOException => ()
     finally
+      // A program that ended by itself has something to say; one that aivrelon closed does not.
+      val failed = !closing
       close()
+      if failed && errors.nonEmpty then ServerProcess.report(command.head, errors)
       ended())
   def send(bytes: Array[Byte]): Unit = Try(writer.execute(() => Try {
     output.write(bytes)
     output.flush()
   }))
   def alive: Boolean = process.isAlive
+  @volatile private var closing = false
   def close(): Unit =
+    closing = true
     writer.shutdown()
     val all = process.descendants().iterator.asScala.toVector :+ process.toHandle
     all.foreach(_.destroy())
     CompletableFuture.delayedExecutor(2, TimeUnit.SECONDS).execute(() => all.filter(_.isAlive).foreach(_.destroyForcibly()))
 
 object ServerProcess:
+  /** Where the words of a failed program go: the window writes them into its Logs. */
+  @volatile var report: (String, String) => Unit = (_, _) => ()
+  /** No message of a language server comes near these; more means that the stream is broken. */
+  val longestMessage: Int = 64 * 1024 * 1024
+  val longestHeader = 8192
   /** One message: headers, an empty line and as many bytes as the header says. */
   def read(in: InputStream): Option[String] =
     var length = -1
     val line = java.io.ByteArrayOutputStream()
+    var headers = 0
     while true do
       val next = in.read()
+      headers += 1
+      // All headers together, not only one line of them.
+      if headers > 2 * longestHeader then return None
       if next < 0 then return None
       else if next == '\n' then
         val text = line.toString(UTF_8).trim
@@ -133,7 +183,9 @@ object ServerProcess:
           if length >= 0 then
             val bytes = in.readNBytes(length)
             return Option.when(bytes.length == length)(String(bytes, UTF_8))
-        else if text.toLowerCase.startsWith("content-length:") then length = text.drop(15).trim.toIntOption.filter(_ <= 256 * 1024 * 1024).getOrElse(return None)
+        else if text.toLowerCase.startsWith("content-length:") then length = text.drop(15).trim.toIntOption.filter(size => size >= 0 && size <= longestMessage).getOrElse(-2)
+        if length == -2 then return None
+      else if line.size >= longestHeader then return None
       else line.write(next)
     None
 
@@ -155,6 +207,7 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
   import CodeServer.*
   private val answers = Answers()
   private val shown = ConcurrentHashMap[Path, Integer]()
+  private val indented = ConcurrentHashMap[Path, (Boolean, Int)]()
   private val pushed = ConcurrentHashMap[Path, Vector[JsonObject]]()
   @volatile private var abilities = JsonObject()
   @volatile private var lost = false
@@ -166,15 +219,16 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
   private val started: CompletableFuture[Unit] = request("initialize", obj("processId" -> ProcessHandle.current().pid().toInt, "rootUri" -> uri(root), "initializationOptions" -> options,
     "workspaceFolders" -> Vector(obj("uri" -> uri(root), "name" -> Option(root.getFileName).fold("project")(_.toString))),
     "capabilities" -> obj(
-      "workspace" -> obj("configuration" -> true, "workspaceFolders" -> true, "diagnostics" -> obj("refreshSupport" -> true), "workspaceEdit" -> obj("documentChanges" -> true)),
+      "workspace" -> obj("applyEdit" -> true, "configuration" -> true, "workspaceFolders" -> true, "diagnostics" -> obj("refreshSupport" -> true), "workspaceEdit" -> obj("documentChanges" -> true)),
       "window" -> obj("workDoneProgress" -> true),
       "textDocument" -> obj(
         "synchronization" -> obj("didSave" -> true),
         "publishDiagnostics" -> obj("versionSupport" -> false),
         "diagnostic" -> obj("dynamicRegistration" -> true),
         "completion" -> obj("completionItem" -> obj("snippetSupport" -> false, "labelDetailsSupport" -> true, "resolveSupport" -> obj("properties" -> Vector("additionalTextEdits", "detail")))),
+        "inlayHint" -> JsonObject(), "callHierarchy" -> JsonObject(), "typeHierarchy" -> JsonObject(),
         "hover" -> obj("contentFormat" -> Vector("plaintext")), "definition" -> obj("linkSupport" -> false), "references" -> JsonObject(), "rename" -> JsonObject(),
-        "codeAction" -> obj("codeActionLiteralSupport" -> obj("codeActionKind" -> obj("valueSet" -> Vector("quickfix", "source.organizeImports"))), "resolveSupport" -> obj("properties" -> Vector("edit")), "dataSupport" -> true)))), wait = false)
+        "codeAction" -> obj("codeActionLiteralSupport" -> obj("codeActionKind" -> obj("valueSet" -> Vector("quickfix", "refactor", "refactor.extract", "refactor.inline", "source.organizeImports"))), "resolveSupport" -> obj("properties" -> Vector("edit")), "dataSupport" -> true)))), wait = false)
     .thenAccept { answer =>
       abilities = answer.child("result").flatMap(_.child("capabilities")).getOrElse(JsonObject())
       tell("initialized", JsonObject())
@@ -197,9 +251,13 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
     if wait then started.thenCompose(_ => ask()) else ask()
   private def receive(message: JsonObject): Unit = (message.word("method"), message.count("id")) match
     case (None, Some(id)) => answers.give(id, message)
+    case (Some("workspace/applyEdit"), _) if message.has("id") =>
+      val waiting = applying
+      waiting.foreach(_.complete(edits(message.child("params").flatMap(_.child("edit")))))
+      write(obj("id" -> message.get("id"), "result" -> obj("applied" -> waiting.nonEmpty)))
     case (Some(method), _) if message.has("id") =>
       // Settings the program asks for. Where it gets none, it keeps its own.
-      val result = if method == "workspace/configuration" then json(message.child("params").toVector.flatMap(_.items("items")).map(item => item.objects.headOption.flatMap(_.word("section")).flatMap(settings.get).orNull)) else json(null)
+      val result = if method == "workspace/configuration" then json(message.child("params").toVector.flatMap(_.items("items")).map(item => item.objects.headOption.flatMap(wanted => setting(wanted)).orNull)) else json(null)
       write(obj("id" -> message.get("id"), "result" -> result))
       // Some programs tell later that they can be asked, and give every kind of answer a name.
       if method == "client/registerCapability" then message.child("params").toVector.flatMap(_.items("registrations")).flatMap(_.objects).filter(_.word("method").contains("textDocument/diagnostic")).foreach(item =>
@@ -211,6 +269,15 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
     }
     case (Some(method), _) => notified(method, message.child("params").getOrElse(JsonObject()))
     case _ => ()
+
+  /** A setting that was given, or the indentation of the file that the program asks about, so that its edits keep it. */
+  private def setting(wanted: JsonObject): Option[JsonElement] = wanted.word("section").flatMap { section =>
+    def own = wanted.word("scopeUri").flatMap(path).flatMap(file => Option(indented.get(file)))
+    settings.get(section).orElse(
+      if section.endsWith(".format.insertSpaces") then own.map(found => json(found._1))
+      else if section.endsWith(".format.tabSize") then own.map(found => json(found._2))
+      else None)
+  }
 
   private def document(file: Path) = obj("uri" -> uri(file))
   private def position(spot: Spot) = obj("line" -> spot.line, "character" -> spot.column)
@@ -227,6 +294,7 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
   private def result(message: JsonObject): JsonElement = message.get("result")
 
   def show(file: Path, text: String): Unit = started.thenRun(() =>
+    indented.put(file, TextEdit.indentation(text))
     val version = shown.merge(file, 1, (before, _) => before + 1)
     if version == 1 then tell("textDocument/didOpen", obj("textDocument" -> obj("uri" -> uri(file), "languageId" -> languageId(file), "version" -> 1, "text" -> text)))
     else tell("textDocument/didChange", obj("textDocument" -> obj("uri" -> uri(file), "version" -> version.toInt), "contentChanges" -> Vector(obj("text" -> text)))))
@@ -287,16 +355,53 @@ final class LanguageServer(command: Vector[String], root: Path, languageId: Path
       CompletableFuture.allOf(parts*).thenApply(_ => parts.flatMap(_.join()).distinct)
     else CompletableFuture.completedFuture(pushed.getOrDefault(file, Vector.empty).flatMap(problem))
   }.exceptionally(_ => Vector.empty)
-  private def actions(file: Path, from: Spot, until: Spot, context: JsonObject): CompletableFuture[Vector[ServerFix]] =
+  private def actions(file: Path, from: Spot, until: Spot, context: JsonObject, commands: Boolean = false): CompletableFuture[Vector[ServerFix]] =
     quiet(request("textDocument/codeAction", obj("textDocument" -> document(file), "range" -> obj("start" -> position(from), "end" -> position(until)), "context" -> context)).thenCompose { message =>
       // Some programs send only the title first.
       val all = result(message).objects.filterNot(_.has("disabled")).take(20).map { action =>
         val title = action.word("title").getOrElse("")
-        if action.has("edit") || !action.has("data") then CompletableFuture.completedFuture(ServerFix(title, edits(action.child("edit"))))
+        if action.has("edit") || !action.has("data") then CompletableFuture.completedFuture(ServerFix(title, edits(action.child("edit")), action.child("command").filter(_ => commands && !action.has("edit"))))
         else quiet(request("codeAction/resolve", action).thenApply(answer => ServerFix(title, edits(result(answer).objects.headOption.flatMap(_.child("edit"))))), ServerFix(title, Map.empty))
       }
-      CompletableFuture.allOf(all*).thenApply(_ => all.map(_.join()).filter(_.edits.nonEmpty))
+      CompletableFuture.allOf(all*).thenApply(_ => all.map(_.join()).filter(fix => fix.edits.nonEmpty || fix.command.nonEmpty))
     }, Vector.empty)
+  override def refactors(file: Path, from: Spot, until: Spot): CompletableFuture[Vector[ServerFix]] =
+    actions(file, from, until, obj("diagnostics" -> Vector.empty, "only" -> Vector("refactor")), commands = true)
+  @volatile private var applying = Option.empty[CompletableFuture[Map[Path, Vector[TextEdit]]]]
+  override def perform(fix: ServerFix): CompletableFuture[Map[Path, Vector[TextEdit]]] = fix.command.filter(_ => fix.edits.isEmpty) match
+    case None => CompletableFuture.completedFuture(fix.edits)
+    case Some(command) =>
+      // The program answers by asking for the edits to be made, before it says that the command is done.
+      val made = CompletableFuture[Map[Path, Vector[TextEdit]]]()
+      applying = Some(made)
+      quiet(request("workspace/executeCommand", obj("command" -> command.word("command").getOrElse(""), "arguments" -> command.items("arguments")))
+        .thenApply(_ => made.getNow(Map.empty)), Map.empty)
+  override def hints(file: Path, from: Int, until: Int): CompletableFuture[Vector[(Spot, String)]] =
+    if !abilities.has("inlayHintProvider") then super.hints(file, from, until)
+    else quiet(request("textDocument/inlayHint", obj("textDocument" -> document(file), "range" -> obj("start" -> position(Spot(from, 0)), "end" -> position(Spot(until, 0))))).thenApply { message =>
+      result(message).objects.flatMap { item =>
+        val label = item.word("label").getOrElse(item.items("label").flatMap(_.objects).flatMap(_.word("value")).mkString)
+        item.child("position").map(spot(_) -> label.trim).filter(_._2.nonEmpty)
+      }
+    }, Vector.empty)
+  /** A function or class of a hierarchy, when it lies in a file and not inside of a library. */
+  private def named(item: JsonObject, word: String = ""): Option[(String, ServerPlace)] = for
+    file <- item.word("uri").flatMap(path)
+    from <- item.child("selectionRange").flatMap(range)
+  yield (word + item.word("name").getOrElse(""), ServerPlace(file, from._1))
+  private def rooted(method: String, file: Path, at: Spot)(ask: JsonObject => CompletableFuture[Vector[(String, ServerPlace)]]): CompletableFuture[Vector[(String, ServerPlace)]] =
+    quiet(request(method, this.at(file, at)).thenCompose(message => result(message).objects.headOption.fold(CompletableFuture.completedFuture(Vector.empty[(String, ServerPlace)]))(ask)), Vector.empty)
+  override def callers(file: Path, at: Spot): CompletableFuture[Vector[(String, ServerPlace)]] = rooted("textDocument/prepareCallHierarchy", file, at) { item =>
+    request("callHierarchy/incomingCalls", obj("item" -> item)).thenApply(message => result(message).objects.flatMap { call =>
+      call.child("from").flatMap(named(_)).map { (name, place) =>
+        name -> call.items("fromRanges").flatMap(_.objects).headOption.flatMap(range).fold(place)(found => place.copy(at = found._1))
+      }
+    })
+  }
+  override def relatives(file: Path, at: Spot): CompletableFuture[Vector[(String, ServerPlace)]] = rooted("textDocument/prepareTypeHierarchy", file, at) { item =>
+    def side(method: String, word: String) = request(method, obj("item" -> item)).thenApply(message => result(message).objects.flatMap(named(_, word)))
+    side("typeHierarchy/supertypes", "above: ").thenCombine(side("typeHierarchy/subtypes", "below: "), _ ++ _)
+  }
   def fixes(file: Path, problem: ServerProblem): CompletableFuture[Vector[ServerFix]] =
     actions(file, problem.from, problem.until, obj("diagnostics" -> Vector(raw(problem)), "only" -> Vector("quickfix")))
   def organize(file: Path, removeOnly: Boolean): CompletableFuture[Vector[TextEdit]] =

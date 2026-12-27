@@ -1,0 +1,12 @@
+{
+  "id": "vulnerabilities",
+  "name": "Vulnerable dependencies",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Finds vulnerable dependencies, updates them all and builds. Sends names and versions of libraries to osv.dev and package repositories.",
+  "jar": "plugin.jar",
+  "class": "vulnerabilities.VulnPlugin",
+  "commands": [
+    { "id": "check", "title": "Check dependencies", "show": ["toolbar", "search"] }
+  ]
+}

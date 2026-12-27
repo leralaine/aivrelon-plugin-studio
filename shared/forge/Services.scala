@@ -81,13 +81,7 @@ final class CliExecution(val process: Process, val result: CompletableFuture[Cli
   def isCancelled: Boolean = cancelledFlag.get()
   def cancel(): Unit =
     cancelledFlag.set(true)
-    process.destroy()
-    val pause = new Thread(() =>
-      Thread.sleep(250)
-      if process.isAlive then process.destroyForcibly()
-    )
-    pause.setDaemon(true)
-    pause.start()
+    CliRunner.end(process, 250)
 
 object CliRunner:
   private val executor: ExecutorService = Executors.newCachedThreadPool(r =>
@@ -95,6 +89,21 @@ object CliRunner:
     thread.setDaemon(true)
     thread
   )
+
+  /** The most that is kept of one stream of a program. More is read and thrown away, so that it never waits for us. */
+  val most: Int = 4 * 1024 * 1024
+  val cut = "\n[The rest of the output is left out]"
+
+  private[forge] def text(stream: java.io.InputStream): String =
+    val bytes = stream.readNBytes(most)
+    val more = bytes.length == most && stream.transferTo(java.io.OutputStream.nullOutputStream()) > 0
+    String(bytes, java.nio.charset.StandardCharsets.UTF_8) + (if more then cut else "")
+
+  /** Ends a program with everything it started: a child left behind would keep its pipes open. */
+  private[forge] def end(process: Process, patience: Long): Unit =
+    val all = process.descendants().iterator.asScala.toVector :+ process.toHandle
+    all.foreach(_.destroy())
+    java.util.concurrent.CompletableFuture.delayedExecutor(patience, TimeUnit.MILLISECONDS).execute(() => all.filter(_.isAlive).foreach(_.destroyForcibly()))
 
   val agentFile = "aivrelon-agent.md"
   /** Kimi has no switch that turns its tools off, but an agent with an empty list of tools has none. */
@@ -135,16 +144,29 @@ object CliRunner:
     , executor))
     val cancelled = AtomicBoolean(false)
     val stdout = CompletableFuture.supplyAsync(() => onLine match
-      case None => String(process.getInputStream.readAllBytes())
+      case None => text(process.getInputStream)
       case Some(receive) =>
         val reader = process.inputReader(java.nio.charset.StandardCharsets.UTF_8)
-        Iterator.continually(reader.readLine()).takeWhile(_ != null).tapEach(receive).mkString("\n")
+        val kept = StringBuilder()
+        var full = false
+        // An answer of an AI is one long line of JSON, so a line may be long here, but not endless.
+        Lines.of(reader, most).foreach { line =>
+          receive(line)
+          if !full && kept.length + line.length <= most then
+            if kept.nonEmpty then kept += '\n'
+            kept ++= line
+          else if !full then
+            full = true
+            kept ++= cut
+        }
+        kept.toString
     , executor)
-    val stderr = CompletableFuture.supplyAsync(() => String(process.getErrorStream.readAllBytes()), executor)
+    val stderr = CompletableFuture.supplyAsync(() => text(process.getErrorStream), executor)
     val result = CompletableFuture.supplyAsync(() =>
       val completed = process.waitFor(timeout.toMillis, TimeUnit.MILLISECONDS)
-      if !completed then process.destroyForcibly()
-      if !completed then process.waitFor(2, TimeUnit.SECONDS)
+      if !completed then
+        end(process, 250)
+        process.waitFor(2, TimeUnit.SECONDS)
       val out = Try(stdout.get(3, TimeUnit.SECONDS)).getOrElse("")
       val err = Try(stderr.get(3, TimeUnit.SECONDS)).getOrElse("")
       CliResult(
@@ -300,26 +322,6 @@ object TerminalParser:
     case "debug" => TerminalCommand.Debug
     case "ai status" => TerminalCommand.AiStatus
     case other => TerminalCommand.Unknown(other)
-
-object DemoSql:
-  private val selectPattern = "(?i)^select\\s+\\*\\s+from\\s+([a-z_][a-z0-9_]*)(?:\\s+limit\\s+(\\d+))?\\s*;?$".r
-
-  def execute(query: String, tables: Map[String, Vector[DbRow]]): String = query.trim match
-    case q if q.equalsIgnoreCase("show tables") || q.equalsIgnoreCase("show tables;") =>
-      tables.keys.toSeq.sorted.mkString("\n")
-    case selectPattern(table, limit) =>
-      tables.find(_._1.equalsIgnoreCase(table)) match
-        case None => s"ERROR: table '$table' does not exist"
-        case Some((name, rows)) =>
-          val count = Option(limit).map(_.toInt).getOrElse(rows.size).max(0)
-          val selected = rows.take(count)
-          if selected.isEmpty then s"$name: 0 rows"
-          else
-            val header = f"${"ID"}%-10s ${"NAME"}%-24s ${"STATUS"}%-12s VALUE"
-            val body = selected.map(row => f"${row.id}%-10s ${row.name}%-24s ${row.status}%-12s ${row.value}")
-            (header +: body :+ s"\n${selected.size} row(s)").mkString("\n")
-    case _ => "ERROR: supported: SHOW TABLES; SELECT * FROM <table> [LIMIT n]"
-
 
 object SystemTheme:
   def isDark(): Boolean =

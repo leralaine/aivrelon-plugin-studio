@@ -15,7 +15,7 @@ class StudioTest extends munit.FunSuite:
   private def changes(raw: String, space: Option[Workspace]) = Assistant.parse(raw, space).fold(fail(_), _.changes)
 
   root.test("Every example and the starter become plugins that work") { dir =>
-    assertEquals(Kit.examples.groupBy(_.level).view.mapValues(_.size).toMap, Map("Simple" -> 2, "Script" -> 2, "Full access" -> 2))
+    assertEquals(Kit.examples.groupBy(_.level).view.mapValues(_.size).toMap, Map("Simple" -> 2, "Script" -> 2, "Full access" -> 3))
     val made = Kit.examples.map(example => Workspace.create(dir, example.id)(Kit.addExample(example.id, _))) :+ Workspace.create(dir, "my-plugin")(Kit.addStarter)
     made.foreach { space =>
       assert(Kit.rules.subsetOf(space.files.toSet), space.files.toString)
@@ -25,7 +25,7 @@ class StudioTest extends munit.FunSuite:
         val report = PluginCheck(space.folder)
         assert(report.ok, report.toString)
     }
-    assertEquals(Workspace.list(dir).size, 7)
+    assertEquals(Workspace.list(dir).size, 8)
     assertEquals(Workspace.create(dir, "my-plugin")(Kit.addStarter).folder.getFileName.toString, "my-plugin-2")
   }
 

@@ -401,6 +401,52 @@
       "maxLength": 4000,
       "pattern": "\\S",
       "description": "Full access: the class that implements aivrelon.plugin.Plugin, for example \"example.MyPlugin\"."
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "ref",
+        "build"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$",
+          "description": "GitHub address of the repository, for example \"https://github.com/owner/aivrelon-plugin-name\"."
+        },
+        "ref": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "\\S",
+          "description": "A tag, a branch or a commit. Use a tag for releases, for example \"v1.2.0\"."
+        },
+        "build": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "\\S",
+          "enum": [
+            "none",
+            "javac"
+          ],
+          "description": "\"none\": nothing to build. \"javac\": the Java files in \"src\" are built into the jar named by \"jar\"."
+        },
+        "platforms": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "mac",
+              "windows",
+              "linux"
+            ]
+          },
+          "description": "Systems the plugin works on. Left out means all of them."
+        }
+      },
+      "description": "Where the plugin comes from, to install it from a repository."
     }
   },
   "dependencies": {

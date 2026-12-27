@@ -36,8 +36,6 @@ case class SourceFile(val name: String, val language: Language, val initialCode:
     buffer.clear()
     buffer.append(value)
 
-case class DbRow(val id: String, val name: String, val status: String, val value: String)
-case class Container(val name: String, val image: String, val port: String, var running: Boolean)
 
 /** From how many imports of one package a star is written. */
 case class StarLimits(classes: Int = StarLimits.usual, statics: Int = StarLimits.usual)
@@ -205,27 +203,3 @@ object DemoData:
         |""".stripMargin)
   )
 
-  val dbTables: Map[String, Vector[DbRow]] = Map(
-    "builds" -> Vector(
-      DbRow("1042", "release-macos", "success", "18.4 s"),
-      DbRow("1041", "debug-arm64", "success", "9.7 s"),
-      DbRow("1040", "test-suite", "running", "4.2 s"),
-      DbRow("1039", "release-linux", "failed", "31.1 s")
-    ),
-    "projects" -> Vector(
-      DbRow("01", "forge-core", "active", "Scala"),
-      DbRow("02", "runtime-agent", "active", "Kotlin"),
-      DbRow("03", "mobile-client", "paused", "Swift")
-    ),
-    "events" -> Vector(
-      DbRow("e-91", "breakpoint.hit", "debug", "main.swift:14"),
-      DbRow("e-90", "module.loaded", "info", "database"),
-      DbRow("e-89", "build.started", "info", "release")
-    )
-  )
-
-  val containers: Vector[Container] = Vector(
-    Container("forge-postgres", "postgres:18-alpine", "5432 → 5432", true),
-    Container("forge-redis", "redis:8-alpine", "6379 → 6379", true),
-    Container("forge-collector", "otel/collector:latest", "4318 → 4318", false)
-  )

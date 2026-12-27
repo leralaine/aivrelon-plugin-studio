@@ -25,11 +25,13 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
     owner = window
     val install = button("Install file…", "primary-button")(chooseFile())
     val folder = button("Install folder…")(chooseFolder())
+    val github = button("From GitHub…")(chooseRepository())
+    val catalog = button("Catalog…")(showCatalog())
     val open = button("Show folder")(showFolder())
     val refresh = iconButton("Read the plugins folder again", "refresh")(reload())
     val header = VBox(2, label("Plugins", "section-title"),
       label("Add buttons, AI requests, snippets and themes. You can also drop an .aivplugin file, a plugin folder or a plugin of a JetBrains IDE here.", "muted small wrap"))
-    val box = VBox(14, header, row(install, folder, open, space(), refresh), cards)
+    val box = VBox(14, header, row(install, folder, github, catalog, open, space(), refresh), cards)
     box.setOnDragOver(event =>
       if event.getDragboard.hasFiles && event.getDragboard.getFiles.size == 1 then event.acceptTransferModes(TransferMode.COPY)
       event.consume())
@@ -90,7 +92,9 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
         val text = Vector(manifest.description).filter(_.nonEmpty).map(label(_, "small wrap"))
         val notes = Vector(PluginPage.abilities(manifest)).filter(_.nonEmpty) ++ PluginPage.commands(manifest)
         val warnings = conflicts ++ trouble(manifest.id).map("Switched off after a problem. " + _)
-        VBox(((row(title, space(), switch, remove) +: text) ++ notes.map(label(_, "muted small wrap")) ++ warnings.map(label(_, "small wrap danger-text")))*)
+        // Only plugins that came from a repository can be updated from it.
+        val update = PluginSource.readRecord(plugin.dir).toVector.map(_ => button("Update")(updateFrom(plugin)))
+        VBox(((row((Vector(title, space(), switch) ++ update :+ remove)*) +: text) ++ notes.map(label(_, "muted small wrap")) ++ warnings.map(label(_, "small wrap danger-text")))*)
     box.setSpacing(6)
     box.getStyleClass.add("card")
     box
@@ -109,6 +113,70 @@ final class PluginPage(ui: Ui, store: PluginStore, status: String => Unit, chang
     val chooser = DirectoryChooser()
     chooser.setTitle("Choose a folder with plugin.json")
     Option(chooser.showDialog(owner())).foreach(folder => prepare(folder.toPath))
+
+  /** Asks for the address of a plugin repository, the ref and the way to fetch it. */
+  private def chooseRepository(): Unit =
+    val repository = TextField()
+    repository.setPromptText("https://github.com/owner/aivrelon-plugin-name")
+    val ref = TextField()
+    ref.setPromptText("v1.0.0")
+    val method = ChoiceBox[String]()
+    method.getItems.addAll(PluginSource.methods*)
+    method.setValue("archive")
+    val form = VBox(8, label("Repository on GitHub", "small"), repository, label("Tag, branch or commit", "small"), ref,
+      label("How to get it: the archive needs no git, git needs git installed", "small"), method)
+    val install = ButtonType("Install", ButtonBar.ButtonData.OK_DONE)
+    val dialog = ui.dialog("Install from GitHub", "Install a plugin from its repository", form, 480, owner(), ButtonType.CANCEL, install)
+    if dialog.showAndWait().orElse(ButtonType.CANCEL) == install then installFrom(repository.getText, ref.getText, method.getValue, updating = false)
+
+  /** The plugins recommended in the catalog. Each one installs from its repository, as the user asked. */
+  private def showCatalog(): Unit =
+    InBackground(PluginRepositories.catalog(store.root.resolve("catalog.json"))) {
+      case Failure(error) => ui.error("Cannot read the catalog", InBackground.message(error), owner())
+      case Success(Left(message)) => ui.error("Cannot read the catalog", message, owner())
+      case Success(Right((entries, saved))) =>
+        val rows = entries.map { entry =>
+          val text = VBox(2, label(entry.name, "row-title"), label(entry.description, "muted small wrap"), label(entry.repository + " · " + entry.ref, "muted small"))
+          VBox(6, row(text, space(), button("Install")(installFrom(entry.repository, entry.ref, "archive", updating = false))), Separator())
+        }
+        val notes = Vector(label("Showing the saved list: the network is not available.", "muted small wrap")).filter(_ => saved)
+        val content = VBox(10, (notes ++ (if rows.isEmpty then Vector(label("The catalog is empty.", "muted")) else rows))*)
+        ui.dialog("Catalog", "Plugins recommended by aivrelon", scrolled(content), 560, owner(), ButtonType.CLOSE).showAndWait()
+    }
+
+  /** Gets a plugin from its repository, checks it and builds it. Then the user is asked as for any other plugin. */
+  private def installFrom(repository: String, ref: String, method: String, updating: Boolean): Unit =
+    status("Fetching " + repository.trim)
+    InBackground {
+      val staging = Files.createTempDirectory("aivrelon-repo-")
+      try
+        val commit = if method == "git" then PluginRepositories.fetchGit(repository, ref.trim, staging) else PluginRepositories.fetchArchive(repository, ref.trim, staging)
+        val code = staging.resolve("code")
+        val manifest = PluginManifest.read(code).fold(problems => throw PluginError(problems), identity)
+        PluginRepositories.checkRepository(manifest, repository).left.foreach(problems => throw PluginError(problems))
+        PluginRepositories.finish(code, manifest, PluginSource.system).left.foreach(problems => throw PluginError(problems))
+        // An update that has the same version and the same commit changes nothing.
+        val installed = store.root.resolve(manifest.id)
+        val unchanged = updating && PluginManifest.read(installed).toOption.exists(_.version == manifest.version) &&
+          (commit.isEmpty || PluginSource.readRecord(installed).flatMap(_.commit) == commit)
+        if unchanged then None
+        else
+          PluginSource.writeRecord(code, SourceRecord(PluginSource.normalize(repository).get, ref.trim, method, commit))
+          Some(store.prepare(code))
+      finally PluginRepositories.deleteTree(staging)
+    } {
+      case Failure(error: PluginError) =>
+        status("Plugin was not installed")
+        ui.error("This plugin has mistakes", PluginPage.problems(error.problems), owner())
+      case Failure(error) =>
+        status("Plugin was not installed")
+        ui.error("Cannot install from the repository", InBackground.message(error), owner())
+      case Success(None) => status("No updates")
+      case Success(Some(plugin)) => ask(plugin)
+    }
+
+  private def updateFrom(plugin: InstalledPlugin): Unit =
+    PluginSource.readRecord(plugin.dir).foreach(record => installFrom(record.repository, record.ref, record.method, updating = true))
 
   private def showFolder(): Unit =
     InBackground {

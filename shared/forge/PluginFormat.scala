@@ -6,6 +6,8 @@ enum FieldKind:
   case Number, Flag, AnyId
   case Texts(values: Vector[String] = Vector.empty, max: Int = 200)
   case Objects(shape: PluginShape, max: Int = 200)
+  /** One object in curly brackets, not a list of them. */
+  case Single(shape: PluginShape)
   case Rows
 
 case class PluginField(name: String, kind: FieldKind, required: Boolean, en: String, ru: String)
@@ -77,6 +79,19 @@ object PluginFormat:
       may("type", colour, "Names of types.", "Имена типов."),
       may("call", colour, "Calls of functions.", "Вызовы функций.")))
 
+  /** Where the plugin comes from and how aivrelon builds it. See specs/aivrelon-24. */
+  val source: PluginShape = PluginShape("source", "Where the plugin comes from and how it is built.", "Откуда берётся плагин и как его собрать.", Vector(
+    need("repository", Text(200, pattern = Some("https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?")),
+      "GitHub address of the repository, for example \"https://github.com/owner/aivrelon-plugin-name\".",
+      "Адрес репозитория на GitHub, например `https://github.com/владелец/aivrelon-plugin-имя`."),
+    need("ref", Text(200), "A tag, a branch or a commit. Use a tag for releases, for example \"v1.2.0\".",
+      "Тег, ветка или коммит. Для релиза используйте тег, например `v1.2.0`."),
+    need("build", Text(20, values = Vector("none", "javac")),
+      "\"none\": nothing to build. \"javac\": the Java files in \"src\" are built into the jar named by \"jar\".",
+      "`none`: ничего не собирать. `javac`: Java-файлы из `src` собираются в jar, название которого указано в `jar`."),
+    may("platforms", Texts(Vector("mac", "windows", "linux"), 3), "Systems the plugin works on. Left out means all of them.",
+      "Системы, на которых работает плагин. Если не указано, подходят все.")))
+
   val manifest: PluginShape = PluginShape("plugin.json", "The plugin itself.", "Сам плагин.", Vector(
     may("$schema", Text(), "Lets editors check the file while you type: \"./plugin.schema.json\".", "Помогает редакторам проверять файл при наборе: `./plugin.schema.json`."),
     need("id", id, "Unique name. Lowercase Latin letters, digits and hyphens, up to 64.", "Уникальное имя: строчные латинские буквы, цифры и дефис, до 64 знаков."),
@@ -94,7 +109,8 @@ object PluginFormat:
     may("permissions", Texts(PluginPermission.values.map(_.key).toVector), "What the script may do through aivrelon. Simple commands need none.", "Что скрипт может делать через aivrelon. Простым командам указывать не нужно."),
     may("icon", Text(), "Picture for the buttons, PNG or JPG in the plugin folder.", "Картинка для кнопок, PNG или JPG в папке плагина."),
     may("jar", Text(), "Full access: the jar with the plugin. With Java files in \"src\" aivrelon builds it by itself.", "Полный доступ: jar с плагином. Если в папке `src` есть файлы Java, aivrelon соберёт его сама."),
-    may("class", Text(), "Full access: the class that implements aivrelon.plugin.Plugin, for example \"example.MyPlugin\".", "Полный доступ: класс, который реализует `aivrelon.plugin.Plugin`, например `example.MyPlugin`.")))
+    may("class", Text(), "Full access: the class that implements aivrelon.plugin.Plugin, for example \"example.MyPlugin\".", "Полный доступ: класс, который реализует `aivrelon.plugin.Plugin`, например `example.MyPlugin`."),
+    may("source", Single(source), "Where the plugin comes from, to install it from a repository.", "Откуда берётся плагин, чтобы ставить его из репозитория.")))
 
   private val listRow = PluginShape("rows", "A row.", "Строка списка.", Vector(
     need("id", Text(1000), "Comes back as the value when the row is chosen.", "Придёт скрипту, когда строку выберут."),
