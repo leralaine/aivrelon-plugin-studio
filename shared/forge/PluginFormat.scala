@@ -149,7 +149,7 @@ object PluginFormat:
       may("version", Number, "The version from the event that the text was made from.", "`version` из события, по которому сделан текст."),
       may("selection", Text(1024 * 1024), "Text instead of the selected part.", "Текст вместо выделенного."),
       may("file", Text(), "Refuses the edit when another file is open.", "Не менять, если открыт другой файл."), reply),
-    action("run", Some(PluginPermission.Run), "Starts a program in the project folder. Its output is in Services.", "Запускает программу в папке проекта. Её вывод виден в Services.")(need("command", Texts(), "The program and its arguments.", "Программа и её аргументы."), reply),
+    action("run", Some(PluginPermission.Run), "Starts a program in the project folder and shows its output to the person in Services. The answer only says that it started: the output never comes back to the script. A script that needs the output starts the program itself.", "Запускает программу в папке проекта и показывает её вывод человеку в Services. Ответ говорит только, что она запущена: вывод в скрипт не возвращается. Если вывод нужен скрипту, он запускает программу сам.")(need("command", Texts(), "The program and its arguments.", "Программа и её аргументы."), reply),
     action("ask", Some(PluginPermission.Ai), "Asks the user's AI. One question at a time, up to five after each action of the user.", "Спрашивает ИИ пользователя. По одному вопросу, до пяти после каждого действия пользователя.")(
       need("text", Text(200000), "The question.", "Вопрос."), need("id", AnyId, "The answer comes back with it.", "С ним вернётся ответ.")))
 

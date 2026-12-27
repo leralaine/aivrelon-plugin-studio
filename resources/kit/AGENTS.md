@@ -355,7 +355,7 @@ The script prints them. Each has the field `do`.
 | `file` | text |  | Refuses the edit when another file is open. |
 | `id` | text or number |  | Any id. The result comes back in the event "answer" with the same id. |
 
-**`run`** — Starts a program in the project folder. Its output is in Services. Needs `run`.
+**`run`** — Starts a program in the project folder and shows its output to the person in Services. The answer only says that it started: the output never comes back to the script. A script that needs the output starts the program itself. Needs `run`.
 
 | Field | Value | Required | Meaning |
 |---|---|---|---|
