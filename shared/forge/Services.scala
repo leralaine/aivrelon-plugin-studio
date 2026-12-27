@@ -40,8 +40,9 @@ enum CliKind(val displayName: String, val executableName: String):
     case CliKind.Kimi => 
       // As text Kimi indents every line of its answer, so the exact text is taken from JSON.
       Seq(executable, "--agent-file", CliRunner.agentFile, "--prompt", "--stdin", "--output-format", "stream-json")
+    // Not the plan mode: in it Claude answers with a plan instead of what was asked. It gets no tools and no servers, so it cannot act.
     case CliKind.Claude => Seq(executable, "--print", "--output-format") ++
-      (if live then Seq("stream-json", "--verbose", "--include-partial-messages") else Seq("text")) ++ Seq("--permission-mode", "plan", "--tools", "")
+      (if live then Seq("stream-json", "--verbose", "--include-partial-messages") else Seq("text")) ++ Seq("--permission-mode", "default", "--strict-mcp-config", "--tools", "")
 
 object CliLocator:
   private val cache = new ConcurrentHashMap[CliKind, Option[String]]()
