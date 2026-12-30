@@ -193,7 +193,7 @@ public class VulnPlugin implements Plugin {
                         + "\n" + String.join(", ", finding.ids().subList(0, Math.min(4, finding.ids().size()))) + "\n" + finding.summary(), "card");
             }
         }
-        status.setText(found.isEmpty() ? "No build files here. Known: Maven, Gradle, npm, requirements.txt, Go, Cargo."
+        status.setText(found.isEmpty() ? "No build files here. Known: Maven, Gradle, npm, yarn, pnpm, requirements.txt, pyproject.toml, Go, Cargo, .NET."
                 : holes == 0 ? "Checked. Nothing vulnerable is known." : holes + " vulnerable libraries.");
     }
 

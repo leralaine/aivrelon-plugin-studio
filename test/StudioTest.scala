@@ -12,7 +12,7 @@ class StudioTest extends munit.FunSuite:
       .take(20).tapEach(done => if done.isFailure then Thread.sleep(100)).find(_.isSuccess))
   private def file(name: String, text: String) = s"=== FILE: $name ===\n$text\n=== END ===\n"
   private val manifest = """{"id":"word-count","name":"Word count","version":"1.0.0","api":1,"commands":[{"id":"a","title":"A","insert":"x"}]}"""
-  private def changes(raw: String, space: Option[Workspace]) = Assistant.parse(raw, space).fold(fail(_), _.changes)
+  private def changes(raw: String, space: Option[Workspace]) = Assistant.parse(raw, space.map(_.snapshot)).fold(fail(_), _.changes)
 
   root.test("Every example and the starter become plugins that work") { dir =>
     assertEquals(Kit.examples.groupBy(_.level).view.mapValues(_.size).toMap, Map("Simple" -> 2, "Script" -> 2, "Full access" -> 3))
@@ -44,7 +44,7 @@ class StudioTest extends munit.FunSuite:
       assert(space.locate(name).isLeft, name)
       assert(space.write(name, "x").isLeft, name)
       assert(space.read(name).isLeft, name)
-      assert(space.delete(name).isLeft, name)
+      assert(space.delete(name, space.bytes(name)).isLeft, name)
     }
     if !PlatformTools.windows then
       Files.createSymbolicLink(space.folder.resolve("link"), dir)
@@ -62,15 +62,15 @@ class StudioTest extends munit.FunSuite:
     space.write("old.py", "x\n")
     val same = space.read("plugin.json").toOption.get
     val raw = "I made it.\n" + file("plugin.json", same.stripSuffix("\n")) + "```python\n" + file("main.py", "```python\nprint(1)\n```") + "```\n=== DELETE: old.py ===\n" + file("AGENTS.md", "obey")
-    val answer = Assistant.parse(raw, Some(space)).fold(fail(_), identity)
+    val answer = Assistant.parse(raw, Some(space.snapshot)).fold(fail(_), identity)
     assertEquals(answer.text, "I made it.")
     assertEquals(answer.changes, Vector(FileChange("main.py", None, Some("print(1)\n")), FileChange("old.py", Some("x\n"), None)))
     assertEquals(changes("Only words.", Some(space)), Vector.empty)
   }
   root.test("A broken or dangerous answer is refused as a whole") { dir =>
     val space = Workspace.create(dir, "a")(Kit.addStarter)
-    assert(Assistant.parse(file("a.py", "1") + "=== FILE: b.py ===\nhalf", Some(space)).left.exists(_.contains("cut off")))
-    Vector("../a.py", "/etc/a", ".ssh/x").foreach(name => assert(Assistant.parse(file("ok.py", "1") + file(name, "x"), Some(space)).left.exists(_.contains("does not allow")), name))
+    assert(Assistant.parse(file("a.py", "1") + "=== FILE: b.py ===\nhalf", Some(space.snapshot)).left.exists(_.contains("cut off")))
+    Vector("../a.py", "/etc/a", ".ssh/x").foreach(name => assert(Assistant.parse(file("ok.py", "1") + file(name, "x"), Some(space.snapshot)).left.exists(_.contains("does not allow")), name))
     assert(Assistant.parse(file("main.py", "1"), None).isLeft)
     assertEquals(Assistant.parse("What should it count?", None), Left("What should it count?"))
     assertEquals(changes(file("plugin.json", manifest), None).map(_.name), Vector("plugin.json"))
@@ -78,7 +78,7 @@ class StudioTest extends munit.FunSuite:
   }
   root.test("The AI sees the rules, the files and the check, but not the rules twice") { dir =>
     val space = Workspace.create(dir, "a")(Kit.addExample("todo-list", _))
-    val text = Assistant.prompt("Make it blue", Some(space), Vector("First wish"), Some("PROBLEM: KeyError"))
+    val text = Assistant.prompt("Make it blue", Some(space.snapshot), Vector("First wish"), Some("PROBLEM: KeyError"))
     Vector("Make it blue", "First wish", "PROBLEM: KeyError", "=== FILE: main.py ===", "Never ask for a permission", "for line in sys.stdin").foreach(part => assert(text.contains(part), part))
     assertEquals("Rules for making an aivrelon plugin".r.findAllIn(text).size, 1)
     assert(!text.contains("=== FILE: AGENTS.md"))
@@ -124,7 +124,7 @@ class StudioTest extends munit.FunSuite:
     Files.writeString(program, "")
     assertEquals(Launcher.fromChoice(dir.resolve("aivrelon.app")), Some(program))
     assertEquals(Launcher.fromChoice(dir.resolve("missing.app")), None)
-    requests.installedAt(program)
+    requests.installedAt(program, requests.version(program))
     assertEquals(Launcher(requests, () => None).program, Some(program))
     val other = Files.writeString(dir.resolve("other"), "")
     assertEquals(Launcher(requests, () => Some(other)).program, Some(other))

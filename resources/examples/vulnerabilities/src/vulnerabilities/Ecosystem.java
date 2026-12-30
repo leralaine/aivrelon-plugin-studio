@@ -73,14 +73,17 @@ public abstract class Ecosystem {
         if (maven && !insideMaven) found.add(new Maven(folder));
         if (gradle && !insideGradle) found.add(new Gradle(folder));
         if (Files.isRegularFile(folder.resolve("package.json"))) found.add(new Npm(folder));
-        if (Files.isRegularFile(folder.resolve("requirements.txt"))) found.add(new Python(folder));
+        if (Files.isRegularFile(folder.resolve("requirements.txt")) || Files.isRegularFile(folder.resolve("pyproject.toml"))) found.add(new Python(folder));
         if (Files.isRegularFile(folder.resolve("go.mod"))) found.add(new Go(folder));
         if (Files.isRegularFile(folder.resolve("Cargo.lock"))) found.add(new Cargo(folder));
+        try (DirectoryStream<Path> projects = Files.newDirectoryStream(folder, Dotnet::isProject)) {
+            if (projects.iterator().hasNext()) found.add(new Dotnet(folder));
+        }
         if (depth == 3) return;
         try (DirectoryStream<Path> inside = Files.newDirectoryStream(folder, p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))) {
             for (Path child : inside) {
                 String name = child.getFileName().toString();
-                if (!name.startsWith(".") && !Set.of("node_modules", "target", "build", "out", "dist", "vendor", "venv", "__pycache__").contains(name))
+                if (!name.startsWith(".") && !Set.of("node_modules", "target", "build", "out", "dist", "vendor", "venv", "__pycache__", "bin", "obj").contains(name))
                     visit(child, depth + 1, found, insideMaven || maven, insideGradle || gradle);
             }
         }

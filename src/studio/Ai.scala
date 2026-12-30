@@ -92,29 +92,46 @@ object Ai:
         (if named.nonEmpty then "" else "\n\n" + output.takeRight(1500))
     case Server(name, _, _) => s"$name could not answer.\n\n" + output.take(1500)
 
+  /** A failure without a key has a reason that the server does not know. */
+  def keyNote(ai: Ai, secrets: Secrets): String = ai match
+    case Server(_, base, _) if secrets.read(base).isEmpty && !secrets.gone(base) => "\n\n" + Secrets.closed
+    case _ => ""
+
 /** Keys of servers. They live in the protected store of the system, or in memory until Studio closes when there is none. */
 trait Secrets:
   def read(address: String): Option[String]
   /** False when the key will be forgotten with the window. */
   def write(address: String, key: String): Boolean
   def forget(address: String): Unit
+  /** There is surely no key for this address. A store that does not open says nothing about that. */
+  def gone(address: String): Boolean = read(address).isEmpty
 
 object Secrets:
   def valid(key: String): Boolean = key.nonEmpty && key.length <= 4096 && key.forall(char => char > ' ' && char < 127 && char != '"' && char != '\\' && char != '\'')
 
+  val closed = "The protected store of your system did not say whether it has a key for this address, so none was sent. Unlock it and try again."
+
   /** Runs a tool of the system. The key goes through standard input: arguments are visible to other programs. */
-  private def run(input: String, command: String*): Option[String] = Try {
-    val process = ProcessBuilder(command*).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+  private def run(input: String, command: String*): Option[String] = outcome(input, command*).filter(_._1 == 0).map(_._2)
+  /** The code of the tool, what it wrote and whether it complained. */
+  private def outcome(input: String, command: String*): Option[(Int, String, Boolean)] = Try {
+    val process = ProcessBuilder(command*).start()
+    val complaint = java.util.concurrent.CompletableFuture.supplyAsync(() => process.getErrorStream.readAllBytes().nonEmpty)
     Using.resource(process.getOutputStream)(_.write(input.getBytes("UTF-8")))
     val answer = java.util.concurrent.CompletableFuture.supplyAsync(() => String(process.getInputStream.readAllBytes(), "UTF-8"))
     if !process.waitFor(20, TimeUnit.SECONDS) then
       process.destroyForcibly()
       None
-    else Option.when(process.exitValue == 0)(answer.get(5, TimeUnit.SECONDS).trim)
+    else Some((process.exitValue, answer.get(5, TimeUnit.SECONDS).trim, complaint.get(5, TimeUnit.SECONDS)))
   }.toOption.flatten
 
   private val service = "aivrelon Plugin Studio"
-  private def safe(address: String): String = address.filter(char => char.isLetterOrDigit || ":/.-_[]".contains(char))
+  /** The name under which a key is stored. Two addresses never share one: where a character had to go, a digest of the
+    * whole address stands beside it.
+    */
+  private[studio] def safe(address: String): String =
+    val plain = address.filter(char => char < 128 && (char.isLetterOrDigit || ":/.-_[]".contains(char)))
+    if plain == address then plain else plain + "#" + java.util.UUID.nameUUIDFromBytes(address.getBytes("UTF-8"))
 
   def system(prefs: Preferences): Secrets =
     val store: Secrets =
@@ -123,6 +140,8 @@ object Secrets:
         def write(address: String, key: String) =
           run(s"add-generic-password -U -s \"$service\" -a \"${safe(address)}\" -w \"$key\"\n", "/usr/bin/security", "-i").nonEmpty && read(address).contains(key)
         def forget(address: String) = run("", "/usr/bin/security", "delete-generic-password", "-s", service, "-a", safe(address))
+        // This code means that nothing was found; a locked store has others.
+        override def gone(address: String) = outcome("", "/usr/bin/security", "find-generic-password", "-s", service, "-a", safe(address)).exists(_._1 == 44)
       else if PlatformTools.windows then new Secrets:
         // Windows encrypts the text so that only this user can read it.
         private def shell(input: String, script: String) = run(input + "\n", "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
@@ -132,21 +151,30 @@ object Secrets:
         def write(address: String, key: String) =
           shell(key, "[Console]::In.ReadLine() | ConvertTo-SecureString -AsPlainText -Force | ConvertFrom-SecureString").filter(text => text.nonEmpty && text.length <= Preferences.MAX_VALUE_LENGTH).foreach(prefs.put(place(address), _))
           read(address).contains(key)
-        def forget(address: String) = prefs.remove(place(address))
+        def forget(address: String) =
+          prefs.remove(place(address))
+          prefs.flush()
+        override def gone(address: String) = Try { prefs.sync(); prefs.get(place(address), null) == null }.getOrElse(false)
       else new Secrets:
         def read(address: String) = run("", "secret-tool", "lookup", "service", service, "address", safe(address)).filter(_.nonEmpty)
         def write(address: String, key: String) = run(key, "secret-tool", "store", "--label", service, "service", service, "address", safe(address)).nonEmpty && read(address).contains(key)
         def forget(address: String) = run("", "secret-tool", "clear", "service", service, "address", safe(address))
+        // Without the tool nothing was ever stored. It says nothing at all when it finds nothing.
+        override def gone(address: String) = PlatformTools.locate("secret-tool").isEmpty ||
+          outcome("", "secret-tool", "lookup", "service", service, "address", safe(address)).exists((code, text, complained) => code != 0 && text.isEmpty && !complained)
     WithMemory(store)
 
-  /** Remembers what the store refused, until Studio closes. */
+  /** Remembers what the store refused, until Studio closes. One thing at a time: a key that is being removed must not take
+    * a newer one with it.
+    */
   private final class WithMemory(store: Secrets) extends Secrets:
     private val kept = java.util.concurrent.ConcurrentHashMap[String, String]()
-    def read(address: String): Option[String] = Option(kept.get(address)).orElse(store.read(address))
-    def write(address: String, key: String): Boolean =
+    def read(address: String): Option[String] = synchronized(Option(kept.get(address)).orElse(store.read(address)))
+    override def gone(address: String): Boolean = synchronized(!kept.containsKey(address) && store.gone(address))
+    def write(address: String, key: String): Boolean = synchronized:
       val saved = store.write(address, key)
       if saved then kept.remove(address) else kept.put(address, key)
       saved
-    def forget(address: String): Unit =
+    def forget(address: String): Unit = synchronized:
       kept.remove(address)
       store.forget(address)

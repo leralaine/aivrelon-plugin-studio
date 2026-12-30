@@ -151,6 +151,15 @@ public final class Sources {
                 String version = Json.text(Json.map(Json.parse(body)).get("Version")).replaceFirst("^v", "");
                 return version.isEmpty() ? null : version;
             }
+            case "NuGet" -> {
+                // The flat container lists every version of a package; its id is asked in small letters.
+                String body = get(address("nuget", "https://api.nuget.org") + "/v3-flatcontainer/"
+                        + URLEncoder.encode(name.toLowerCase(Locale.ROOT), StandardCharsets.UTF_8) + "/index.json");
+                if (body == null) return null;
+                List<String> versions = new ArrayList<>();
+                for (Object each : Json.list(Json.map(Json.parse(body)).get("versions"))) versions.add(Json.text(each));
+                return Versions.latest(versions, current);
+            }
             case "crates.io" -> {
                 String body = get(address("crates", "https://crates.io") + "/api/v1/crates/" + URLEncoder.encode(name, StandardCharsets.UTF_8));
                 if (body == null) return null;

@@ -13,7 +13,7 @@ import javafx.stage.Stage
 final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[Ai.Server], save: (Vector[Ai.Server], Option[Ai]) => Unit):
   private val fresh = "+ New AI"
 
-  def open(chosen: Option[Ai.Server]): Unit =
+  def open(chosen: Option[Ai.Server], over: javafx.stage.Window = owner): Unit =
     val names = ComboBox[String]()
     val name = TextField()
     val place = ComboBox[String](FXCollections.observableArrayList(Ai.known.map(_._1)*))
@@ -22,7 +22,18 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[
     val model = ComboBox[String]()
     val message = label("", "muted small wrap")
     message.setMinHeight(Region.USE_PREF_SIZE)
+    /** Whose key it is too. It follows the address. */
+    val shared = label("", "small wrap")
+    shared.setMinHeight(Region.USE_PREF_SIZE)
+    shared.managedProperty().bind(shared.textProperty().isNotEmpty)
     var window: Stage = null
+    /** Grows with every change of the fields: an answer about other values than those on the screen says nothing. */
+    var turn = 0
+    /** The address that the typed key was meant for. */
+    var keyFor = ""
+    var committing = false
+    /** The test that goes on: it ends with the window. */
+    var testing = Option.empty[forge.AiRequest]
     names.setMaxWidth(Double.MaxValue)
     names.setAccessibleText("AI to change")
     name.setPromptText("For example: Gemini")
@@ -36,10 +47,23 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[
     model.setMaxWidth(Double.MaxValue)
     model.setAccessibleText("Model")
     def current: Option[Ai.Server] = load().find(_.name == names.getValue)
-    /** The typed key, else the saved one when the address is still the same. */
-    def usedKey(address: String, typed: String, saved: Option[Ai.Server]): Option[String] =
-      if typed.nonEmpty then Some(typed) else saved.filter(_.base == address).flatMap(server => secrets.read(server.base))
+    /** The key that a request to this address would have: the typed one, else the one that is saved for it. */
+    def usedKey(address: String, typed: String): Option[String] = if typed.nonEmpty then Some(typed) else secrets.read(address)
+    /** Others that use the same address: they have one key together. */
+    def sharing(address: String): Vector[String] = load().filter(server => server.base == address && server.name != names.getValue).map(_.name)
     def address: String = base.getText.trim.stripSuffix("/")
+    /** A key goes only to the whole address that it was typed for: one server may serve many owners by their paths. One
+      * that was typed before the address belongs to the first.
+      */
+    def ownKey(): Boolean =
+      if key.getText.nonEmpty && keyFor.isEmpty && address.nonEmpty then keyFor = address
+      val fine = key.getText.isEmpty || keyFor == address
+      if !fine then
+        key.clear()
+        message.setText("The address is another one now, so the key was removed. Type the key for this one.")
+      fine
+    /** What was typed for the other servers of the list, without the keys. */
+    val drafts = scala.collection.mutable.HashMap.empty[String, (String, String, String)]
     def show(server: Option[Ai.Server]): Unit =
       name.setText(server.fold("")(_.name))
       base.setText(server.fold("")(_.base))
@@ -48,28 +72,57 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[
       model.getItems.clear()
       model.setValue(server.fold("")(_.model))
       model.getEditor.setText(server.fold("")(_.model))
+      keyFor = ""
       message.setText("The key stays in the protected store of your system and goes only to this address.")
+      tellShared()
+    def list(others: Vector[String]) = s"${others.mkString(", ")} ${if others.size == 1 then "uses" else "use"}"
+    def tellShared(): Unit = shared.setText(sharing(address) match
+      case Vector() => ""
+      case others => s"${list(others)} the same address and so the same key. A new key here is a new key there.")
     names.getItems.setAll((fresh +: load().map(_.name))*)
     names.setValue(chosen.fold(fresh)(_.name))
-    names.setOnAction(_ => show(current))
+    names.valueProperty().addListener((_, left, _) =>
+      if left != null then drafts(left) = (name.getText, base.getText, model.getEditor.getText)
+      show(current)
+      drafts.get(names.getValue).foreach { (title, url, wanted) =>
+        name.setText(title)
+        base.setText(url)
+        model.setValue(wanted)
+        model.getEditor.setText(wanted)
+      })
     show(chosen)
+    base.textProperty().addListener((_, _, _) => tellShared())
+    Vector(name.textProperty(), base.textProperty(), key.textProperty(), model.getEditor.textProperty(), names.valueProperty()).foreach(_.addListener((_, _, _) => turn += 1))
+    // More letters do not make it a key for another server: only an empty field takes a new one.
+    key.textProperty().addListener((_, before, now) => if now.isEmpty then keyFor = "" else if before.isEmpty then keyFor = address)
     place.setOnAction(_ => Ai.known.find(_._1 == place.getValue).foreach { (title, url) =>
       if name.getText.isBlank || Ai.known.exists(_._1 == name.getText) then name.setText(title)
       base.setText(url)
       model.getItems.clear()
+      ownKey()
     })
 
-    def usable(work: Option[String] => Unit): Unit =
+    /** Shows the answer only while the fields are as they were when the question was asked. */
+    def asked[A](work: A => Unit): A => Unit =
+      val then0 = turn
+      result => if then0 == turn && window.isShowing then work(result) else if window.isShowing then message.setText("The settings were changed meanwhile. Try again.")
+    def usable(work: Option[String] => Unit): Unit = if ownKey() then
       val typed = key.getText.trim
       if typed.nonEmpty && !Secrets.valid(typed) then message.setText("This key has characters that no key has. Copy it again.")
       else
-        val (url, saved) = (address, current)
+        val url = address
         message.setText("Connecting…")
-        InBackground(usedKey(url, typed, saved))(found => work(found.toOption.flatten))
+        InBackground {
+          val found = usedKey(url, typed)
+          (found, found.isEmpty && !secrets.gone(url))
+        }(asked {
+          case scala.util.Success((_, true)) => message.setText(Secrets.closed)
+          case found => work(found.toOption.flatMap(_._1))
+        })
     val find = button("Load models") {
       val url = address
-      usable(secret => InBackground(LocalAI.remoteModels(url, secret)) { found =>
-        if url == address then found.toEither match
+      usable(secret => InBackground(LocalAI.remoteModels(url, secret))(asked { found =>
+        found.toEither match
           case Left(error) => message.setText(plain(error))
           case Right(models) =>
             val before = model.getEditor.getText
@@ -78,7 +131,7 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[
             model.setValue(now)
             model.getEditor.setText(now)
             message.setText(if models.isEmpty then "Connected, but the server has no models" else s"Connected. ${models.size} model${if models.size == 1 then "" else "s"}, choose one.")
-      })
+      }))
     }
     val test: Button = button("Test")(())
     test.setOnAction(_ => Ai.checked(if name.getText.isBlank then "Test" else name.getText, address, model.getEditor.getText, Vector.empty) match
@@ -86,36 +139,67 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[
       case Right(server) => usable { secret =>
         test.setDisable(true)
         message.setText("Waiting for an answer…")
-        LocalAI.remotePrompt(server.base, server.model, "Answer with one word: ready", () => secret, 60000).result.whenComplete((result, error) => Platform.runLater { () =>
-          test.setDisable(false)
-          message.setText(if error != null then plain(error) else "It works. The answer: " + result.stdout.trim.take(80))
-        })
+        val started = LocalAI.remotePrompt(server.base, server.model, "Answer with one word: ready", () => secret, 60000)
+        testing = Some(started)
+        started.result.whenComplete {
+          val told = asked[Either[Throwable, forge.CliResult]] {
+            case Left(error) => message.setText(plain(error))
+            case Right(result) => message.setText(s"${server.name} works. The answer: " + result.stdout.trim.take(80))
+          }
+          (result, error) => Platform.runLater { () =>
+            test.setDisable(false)
+            told(if error != null then Left(error) else Right(result))
+          }
+        }
       })
-    val add = button("Save and use", "primary-button") {
+    def stayed(url: String): Unit = ui.error("The key may still be there", s"The protected store of your system did not confirm that the key for $url is gone. Look for it there: its name is “aivrelon Plugin Studio”.", owner)
+    val add = button("Save and use", "primary-button")(if ownKey() then
       val before = current
       val others = load().filterNot(before.contains)
       val typed = key.getText.trim
       if typed.nonEmpty && !Secrets.valid(typed) then message.setText("This key has characters that no key has. Copy it again.")
       else Ai.checked(name.getText, address, model.getEditor.getText, others) match
         case Left(reason) => message.setText(reason)
+        case Right(server) if typed.nonEmpty && sharing(server.base).nonEmpty && !ui.confirm("Replace the shared key?",
+            s"${list(sharing(server.base))} this address too, so the new key replaces the one there.", "Replace", window, danger = true) => ()
         case Right(server) =>
+          // From here on it is being saved: nothing can be changed or cancelled until it is done.
+          committing = true
+          turn += 1
+          window.getScene.getRoot.setDisable(true)
           InBackground {
             val kept = typed.isEmpty || secrets.write(server.base, typed)
-            before.filter(old => old.base != server.base && !others.exists(_.base == old.base)).foreach(old => secrets.forget(old.base))
-            kept
-          } { kept =>
+            val left = before.map(_.base).filter(old => old != server.base && !others.exists(_.base == old))
+            left.foreach(secrets.forget)
+            (kept, left.filterNot(secrets.gone))
+          } { done =>
+            val (kept, left) = done.getOrElse((false, None))
+            committing = false
             save(others :+ server, Some(server))
             window.close()
-            if !kept.getOrElse(false) then
+            if !kept then
               ui.error("The key was not saved", "This system has no protected store that Studio can use. The key works until you close Studio.", owner)
+            left.foreach(stayed)
           }
-    }
+    )
     val remove = button("Remove")(current.foreach { server =>
-      if ui.confirm(s"Remove ${server.name}?", "Its address and its key are removed from this computer.", "Remove", window, danger = true) then
+      val others = sharing(server.base)
+      if ui.confirm(s"Remove ${server.name}?", if others.isEmpty then "Its address and its key are removed from this computer."
+          else s"Its address is removed from this computer. The key stays, because ${others.mkString(", ")} ${if others.size == 1 then "uses" else "use"} the same address.", "Remove", window, danger = true) then
         val rest = load().filterNot(_ == server)
-        if !rest.exists(_.base == server.base) then InBackground(secrets.forget(server.base))(_ => ())
-        save(rest, None)
-        window.close()
+        // The window stays until the key is gone: the same address, added again at once, must not lose its new key.
+        committing = true
+        turn += 1
+        window.getScene.getRoot.setDisable(true)
+        InBackground {
+          if others.isEmpty then secrets.forget(server.base)
+          others.nonEmpty || secrets.gone(server.base)
+        } { gone =>
+          committing = false
+          save(rest, None)
+          window.close()
+          if !gone.getOrElse(false) then stayed(server.base)
+        }
     })
     remove.disableProperty().bind(names.valueProperty().isEqualTo(fresh))
     val address1 = row(base, place)
@@ -125,10 +209,13 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[
     val space1 = Region()
     VBox.setVgrow(space1, Priority.ALWAYS)
     val content = VBox(12, label("Your own AI", "window-title"), label("Any server that speaks the usual OpenAI protocol: a model on this computer or a service on the internet.", "muted small wrap"),
-      field("AI", names), field("Name", name), field("Address", address1), field("Key", key), field("Model", models), message, space1,
+      field("AI", names), field("Name", name), field("Address", address1), field("Key", key), shared, field("Model", models), message, space1,
       row(remove, space(), test, button("Cancel")(window.close()), add))
     content.setPadding(Insets(4, 0, 0, 0))
-    window = ui.window("Your own AI", content, 560, 540, owner)
+    window = ui.window("Your own AI", content, 560, 540, over)
+    window.setOnHidden(_ => testing.foreach(_.cancel()))
+    window.setOnCloseRequest(event => if committing then event.consume())
+    window.getScene.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, event => if committing then event.consume())
     window.show()
 
   private def plain(error: Throwable): String = Option(InBackground.message(error)).getOrElse("The server did not answer.").stripPrefix("requirement failed: ")

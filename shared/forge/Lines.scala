@@ -8,8 +8,8 @@ object Lines:
   val longest = 100_000
   val cut = " […the rest of the line is left out]"
 
-  /** The lines of a stream. One longer than `most` is cut, and the rest of it is read and thrown away.
-    * A broken stream ends the lines like a closed one.
+  /** The lines of a stream. One longer than `most` is cut, and the rest of it is read and thrown away. A broken stream
+    * ends the lines like a closed one.
     */
   def of(reader: Reader, most: Int = longest): Iterator[String] =
     val buffer = new Array[Char](8192)
@@ -23,7 +23,10 @@ object Lines:
       var long = false
       while true do
         if from == until then
-          until = if done then -1 else try reader.read(buffer) catch case _: java.io.IOException => -1
+          until = if done then -1
+          else
+            try reader.read(buffer)
+            catch case _: java.io.IOException => -1
           from = 0
           if until < 0 then
             done = true
