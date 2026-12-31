@@ -675,8 +675,8 @@ class WindowTest extends munit.FunSuite:
     assert(asked.head.contains("could not be told yet"), asked.head)
     assert(!Files.exists(space.folder.resolve("a.txt")))
     on(field.clear())
+    // Studio tries again by itself and may make the folder at this very moment, so nothing is moved back.
     Files.delete(tried)
-    Files.move(aside, tried)
     ask("Change it now")
     replies.add("Save only")
     answers.put(file("a.txt", "new"))
