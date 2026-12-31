@@ -107,7 +107,10 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Regist
     def asked[A](work: A => Unit): A => Unit =
       val then0 = turn
       result => if then0 == turn && window.isShowing then work(result) else if window.isShowing then message.setText("The settings were changed meanwhile. Try again.")
-    def usable(work: Option[String] => Unit): Unit = if ownKey() then
+    /** The key for this address, and what to add when the server refuses: a store that did not answer may have one. Many
+      * servers need none, and some systems have no store, so that alone is no reason to ask nobody.
+      */
+    def usable(work: (Option[String], String) => Unit): Unit = if ownKey() then
       val typed = key.getText.trim
       if typed.nonEmpty && !Secrets.valid(typed) then message.setText("This key has characters that no key has. Copy it again.")
       else
@@ -117,14 +120,14 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Regist
           val found = usedKey(url, typed)
           (found, found.isEmpty && !secrets.gone(url))
         }(asked {
-          case scala.util.Success((_, true)) => message.setText(Secrets.closed)
-          case found => work(found.toOption.flatMap(_._1))
+          case scala.util.Success((_, true)) => work(None, "\n" + Secrets.closed)
+          case found => work(found.toOption.flatMap(_._1), "")
         })
     val find = button("Load models") {
       val url = address
-      usable(secret => InBackground(LocalAI.remoteModels(url, secret))(asked { found =>
+      usable((secret, note) => InBackground(LocalAI.remoteModels(url, secret))(asked { found =>
         found.toEither match
-          case Left(error) => message.setText(plain(error))
+          case Left(error) => message.setText(plain(error) + note)
           case Right(models) =>
             val before = model.getEditor.getText
             model.getItems.setAll(models*)
@@ -137,14 +140,14 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Regist
     val test: Button = button("Test")(())
     test.setOnAction(_ => Ai.checked(if name.getText.isBlank then "Test" else name.getText, address, model.getEditor.getText, Vector.empty) match
       case Left(reason) => message.setText(reason)
-      case Right(server) => usable { secret =>
+      case Right(server) => usable { (secret, note) =>
         test.setDisable(true)
         message.setText("Waiting for an answer…")
         val started = LocalAI.remotePrompt(server.base, server.model, "Answer with one word: ready", () => secret, 60000)
         testing = Some(started)
         started.result.whenComplete {
           val told = asked[Either[Throwable, forge.CliResult]] {
-            case Left(error) => message.setText(plain(error))
+            case Left(error) => message.setText(plain(error) + note)
             case Right(result) => message.setText(s"${server.name} works. The answer: " + result.stdout.trim.take(80))
           }
           (result, error) => Platform.runLater { () =>

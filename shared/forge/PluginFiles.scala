@@ -86,7 +86,7 @@ object PluginFiles:
   def sealedBy(folder: Path, seal: String): Boolean = Try(digest(folder.resolve(name))).toOption.contains(seal)
 
   private def all(folder: Path, manifest: PluginManifest): Map[String, String] =
-    programs(folder, manifest) ++ strangers(folder, manifest).map(path => path -> digest(folder.resolve(path)))
+    programs(folder, manifest) ++ strangers(folder, manifest).map(path => path -> print(folder.resolve(path)))
 
   /** One word for the programs as they are at this moment, those that somebody added included. */
   def look(folder: Path, manifest: PluginManifest): String =
@@ -100,7 +100,7 @@ object PluginFiles:
     )
     val starts = entries(manifest)
     (known.filter(path => code(path) || starts(path)) ++ starts).distinct.map(path =>
-      path -> Try(digest(folder.resolve(path))).getOrElse("-")
+      path -> print(folder.resolve(path))
     ).toMap
 
   /** Programs beside the one that starts which came neither with the plugin nor were there when the user agreed. A
@@ -110,7 +110,8 @@ object PluginFiles:
     read(folder).filter(_.whole).toVector.flatMap { was =>
       entries(manifest).filter(_ != PluginManifest.fileName).map(path => folder.resolve(path).getParent).toVector
         .distinct.filter(Files.isDirectory(_)).flatMap(beside =>
-          Using.resource(Files.list(beside))(_.iterator().asScala.toVector)
+          // Where nobody can look, nobody finds a program to run either.
+          Try(Using.resource(Files.list(beside))(_.iterator().asScala.toVector)).getOrElse(Vector.empty)
         ).filter(Files.isRegularFile(_)).map(file => folder.relativize(file).toString.replace('\\', '/'))
         .filter(path => code(path) && !was.files.contains(path) && !was.agreed.contains(path)).sorted
     }
@@ -227,10 +228,21 @@ object PluginFiles:
     )
     found.result().sortBy(_._1)
 
+  /** What a program holds, "-" for one that is gone or that nobody can read. A link is the place that it leads to and
+    * what lies there: aivrelon installs none, but somebody may put one there and it would run.
+    */
+  private def print(file: Path): String = Try {
+    if !Files.isSymbolicLink(file) then digest(file)
+    else
+      val there = if Files.isRegularFile(file) then digest(file.toRealPath()) else "-"
+      hex(java.security.MessageDigest.getInstance("SHA-256")
+        .digest(s"link ${Files.readSymbolicLink(file)} $there".getBytes("UTF-8")))
+  }.getOrElse("-")
+  private def hex(bytes: Array[Byte]): String = bytes.map(byte => f"${byte & 0xff}%02x").mkString
   private def digest(file: Path): String =
     val sum = java.security.MessageDigest.getInstance("SHA-256")
     val buffer = new Array[Byte](64 * 1024)
     Using.resource(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) { input =>
       Iterator.continually(input.read(buffer)).takeWhile(_ >= 0).foreach(sum.update(buffer, 0, _))
     }
-    sum.digest().map(byte => f"${byte & 0xff}%02x").mkString
+    hex(sum.digest())

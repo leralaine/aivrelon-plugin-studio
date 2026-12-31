@@ -252,7 +252,20 @@ final class PluginStore(
     prefs.flush()
     Files.delete(note(id))
 
+  /** Whatever is wrong with one plugin, the others are still there. */
   private def load(dir: Path): InstalledPlugin =
+    try look(dir)
+    catch
+      case scala.util.control.NonFatal(error) =>
+        val problem = PluginProblem("", s"The files of the plugin cannot be read: ${Problems.text(error)}")
+        InstalledPlugin(
+          dir.getFileName.toString,
+          dir,
+          None,
+          PluginState.Broken(Vector(problem)),
+          seen(dir.getFileName.toString, None)
+        )
+  private def look(dir: Path): InstalledPlugin =
     val folder = dir.getFileName.toString
     val found = Try(PluginManifest.read(dir)).getOrElse(Left(Vector(PluginProblem(
       "",

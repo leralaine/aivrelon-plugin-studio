@@ -15,6 +15,8 @@ class LtsTest extends munit.FunSuite:
   private lazy val house = Files.createTempDirectory("aivrelon-lts-home-").toRealPath()
   private var realHome = ""
   override def beforeAll(): Unit =
+    // Java finds the place of the settings once, with the first look, and keeps it: that must not be a folder of a test.
+    java.util.prefs.Preferences.userRoot()
     realHome = System.getProperty("user.home")
     System.setProperty("user.home", house.toString): Unit
   override def afterAll(): Unit = System.setProperty("user.home", realHome): Unit

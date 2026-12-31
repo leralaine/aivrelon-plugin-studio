@@ -102,6 +102,8 @@ class WindowTest extends munit.FunSuite:
   private var realHome = ""
   override def beforeAll(): Unit =
     // Studio tells aivrelon in the home folder what it is saving: not in the one of the person who runs the tests.
+    // Java finds the place of the settings once, with the first look, and keeps it: that must not be a folder of a test.
+    Preferences.userRoot()
     realHome = System.getProperty("user.home")
     System.setProperty("user.home", temp.toString)
     server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor())
@@ -1029,7 +1031,7 @@ class WindowTest extends munit.FunSuite:
   }
 
   test("Two answers that wait at one plugin are both there") {
-    val first = opened("queue") { folder =>
+    val first = opened("answers") { folder =>
       Files.writeString(folder.resolve("plugin.json"), simple)
       Files.writeString(folder.resolve("a.txt"), "old\n")
     }
@@ -1039,9 +1041,9 @@ class WindowTest extends munit.FunSuite:
     var second = Option.empty[Path]
     Vector("a", "b").foreach { name =>
       ask("Write " + name)
-      if second.isEmpty then second = Some(opened("queue-other")(folder => { Files.writeString(folder.resolve("plugin.json"), simple); () }).folder) else go(second.get)
+      if second.isEmpty then second = Some(opened("answers-other")(folder => { Files.writeString(folder.resolve("plugin.json"), simple); () }).folder) else go(second.get)
       answers.put(file(name + ".txt", "new"))
-      waitFor("it is told")(says("Open queue to look at the answer"))
+      waitFor("it is told")(says("Open answers to look at the answer"))
       go(first.folder)
       waitFor("it is offered")(visible("Look at the answer"))
     }

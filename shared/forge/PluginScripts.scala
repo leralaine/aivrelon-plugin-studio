@@ -57,7 +57,9 @@ final class PluginScripts(
   locate: String => Option[String] = PlatformTools.locate,
   /** Which variables of the environment a script gets, by name. */
   keeps: String => Boolean = _ => true,
-  /** Every program that a script starts ends with it, see `PluginScript`. */
+  /** For a check: every program that a script starts ends with it, see `PluginScript`, and a script that failed is not
+    * started again. It may have done something already, and nobody asked for that twice.
+    */
   watched: Boolean = false,
   /** Why a plugin must not start at this moment. Asked before every start, also a repeated or a late one. */
   barred: PluginManifest => Option[String] = _ => None
@@ -148,7 +150,7 @@ final class PluginScripts(
     val now = System.nanoTime()
     val again = failures.get(id).exists(last => now - last < 10.minutes.toNanos)
     failures += id -> now
-    if again then giveUp(item.plugin, reason)
+    if again || watched then giveUp(item.plugin, reason)
     else
       host.restarted(item.plugin, reason)
       launch(item.plugin, item.dir, item.stamp)
