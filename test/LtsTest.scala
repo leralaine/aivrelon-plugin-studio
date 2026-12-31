@@ -728,7 +728,9 @@ class LtsTest extends munit.FunSuite:
     }
     // Studio replaces only what it has read before.
     val read = scala.collection.mutable.HashMap.empty[String, String]
-    try (1 to 1500).foreach { number =>
+    // On a slow computer the two may not meet for long: it goes on until they did.
+    val end = System.nanoTime() + 30_000_000_000L
+    try Iterator.from(1).takeWhile(number => number <= 1500 || (followed.isEmpty || read.isEmpty) && System.nanoTime() < end).foreach { number =>
       for before <- text; _ <- space.write("a.txt", s"ours $number", bytes(before)).toOption do read(s"ours $number") = before
     }
     finally
