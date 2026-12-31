@@ -18,8 +18,8 @@ enum PythonFramework(val title: String):
   case FastAPI extends PythonFramework("FastAPI")
 
   def runCommand(python: String): Seq[String] = this match
-    case PythonFramework.Django => Seq(python, "manage.py", "runserver")
-    case PythonFramework.Flask => Seq("flask", "--app", "app", "run", "--debug")
+    case PythonFramework.Django  => Seq(python, "manage.py", "runserver")
+    case PythonFramework.Flask   => Seq("flask", "--app", "app", "run", "--debug")
     case PythonFramework.FastAPI => Seq("uvicorn", "main:app", "--reload")
 
 enum BuildTask(val title: String):
@@ -35,77 +35,91 @@ object BuildService:
       Paths.get("/opt/homebrew/bin", tool.executable),
       Paths.get(sys.props("user.home"), ".cargo", "bin", tool.executable)
     )
-    (pathValue.split(java.io.File.pathSeparator).toSeq.filter(_.nonEmpty).map(dir => Paths.get(dir, tool.executable)) ++ standard)
+    (pathValue.split(java.io.File.pathSeparator).toSeq.filter(_.nonEmpty).map(dir => Paths.get(dir, tool.executable)) ++
+      standard)
       .find(Files.isExecutable(_)).map(_.toString).orElse(PlatformTools.locate(tool.executable))
 
+  /** The tool of a project, from its own files: the first whose project file is there (aivrelon-137). */
+  def of(project: Path): Option[BuildTool] = BuildTool.values.find(descriptorExists(_, project))
+
   def descriptorExists(tool: BuildTool, project: Path): Boolean = tool match
-    case BuildTool.Gradle => Files.isRegularFile(project.resolve("build.gradle")) || Files.isRegularFile(project.resolve("build.gradle.kts"))
-    case BuildTool.Python => Files.isRegularFile(project.resolve("pyproject.toml")) || Files.isRegularFile(project.resolve("requirements.txt"))
-    case BuildTool.DotNet => Option(project.toFile.list()).exists(_.exists(name => Set("sln", "slnx", "csproj")(name.split('.').last)))
-    case BuildTool.ScalaCli => Files.isRegularFile(project.resolve(tool.descriptor)) || Option(project.toFile.list()).exists(_.exists(_.endsWith(".scala")))
+    case BuildTool.Gradle => Files.isRegularFile(project.resolve("build.gradle")) ||
+      Files.isRegularFile(project.resolve("build.gradle.kts"))
+    case BuildTool.Python => Files.isRegularFile(project.resolve("pyproject.toml")) ||
+      Files.isRegularFile(project.resolve("requirements.txt"))
+    case BuildTool.DotNet =>
+      Option(project.toFile.list()).exists(_.exists(name => Set("sln", "slnx", "csproj")(name.split('.').last)))
+    case BuildTool.ScalaCli => Files.isRegularFile(project.resolve(tool.descriptor)) ||
+      Option(project.toFile.list()).exists(_.exists(_.endsWith(".scala")))
     case _ => Files.isRegularFile(project.resolve(tool.descriptor))
 
   def command(tool: BuildTool, task: BuildTask, executable: String): Seq[String] = (tool, task) match
-    case (BuildTool.Maven, BuildTask.Configure) => Seq(executable, "--version")
-    case (BuildTool.Maven, BuildTask.Clean) => Seq(executable, "clean")
-    case (BuildTool.Maven, BuildTask.Build) => Seq(executable, "package")
-    case (BuildTool.Maven, BuildTask.Test) => Seq(executable, "test")
-    case (BuildTool.Maven, BuildTask.Run) => Seq(executable, "exec:java")
-    case (BuildTool.Gradle, BuildTask.Configure) => Seq(executable, "--version")
-    case (BuildTool.Gradle, BuildTask.Clean) => Seq(executable, "clean")
-    case (BuildTool.Gradle, BuildTask.Build) => Seq(executable, "build")
-    case (BuildTool.Gradle, BuildTask.Test) => Seq(executable, "test")
-    case (BuildTool.Gradle, BuildTask.Run) => Seq(executable, "run")
-    case (BuildTool.CMake, BuildTask.Configure) => Seq(executable, "-S", ".", "-B", "build")
-    case (BuildTool.CMake, BuildTask.Clean) => Seq(executable, "--build", "build", "--target", "clean")
-    case (BuildTool.CMake, BuildTask.Build) => Seq(executable, "--build", "build")
-    case (BuildTool.CMake, BuildTask.Test) => Seq("ctest", "--test-dir", "build")
-    case (BuildTool.CMake, BuildTask.Run) => Seq(executable, "--build", "build", "--target", "run")
-    case (BuildTool.Cargo, BuildTask.Configure) => Seq(executable, "--version")
-    case (BuildTool.Cargo, BuildTask.Clean) => Seq(executable, "clean")
-    case (BuildTool.Cargo, BuildTask.Build) => Seq(executable, "build")
-    case (BuildTool.Cargo, BuildTask.Test) => Seq(executable, "test")
-    case (BuildTool.Cargo, BuildTask.Run) => Seq(executable, "run")
-    case (BuildTool.Python, BuildTask.Configure) => Seq(executable, "--version")
-    case (BuildTool.Python, BuildTask.Clean) => Seq(executable, "--version")
-    case (BuildTool.Python, BuildTask.Build) => Seq(executable, "-m", "compileall", "-q", ".")
-    case (BuildTool.Python, BuildTask.Test) => Seq(executable, "-m", "pytest")
-    case (BuildTool.Python, BuildTask.Run) => Seq(executable, "app.py")
-    case (BuildTool.DotNet, BuildTask.Configure) => Seq(executable, "restore")
+    case (BuildTool.Maven, BuildTask.Configure)    => Seq(executable, "--version")
+    case (BuildTool.Maven, BuildTask.Clean)        => Seq(executable, "clean")
+    case (BuildTool.Maven, BuildTask.Build)        => Seq(executable, "package")
+    case (BuildTool.Maven, BuildTask.Test)         => Seq(executable, "test")
+    case (BuildTool.Maven, BuildTask.Run)          => Seq(executable, "exec:java")
+    case (BuildTool.Gradle, BuildTask.Configure)   => Seq(executable, "--version")
+    case (BuildTool.Gradle, BuildTask.Clean)       => Seq(executable, "clean")
+    case (BuildTool.Gradle, BuildTask.Build)       => Seq(executable, "build")
+    case (BuildTool.Gradle, BuildTask.Test)        => Seq(executable, "test")
+    case (BuildTool.Gradle, BuildTask.Run)         => Seq(executable, "run")
+    case (BuildTool.CMake, BuildTask.Configure)    => Seq(executable, "-S", ".", "-B", "build")
+    case (BuildTool.CMake, BuildTask.Clean)        => Seq(executable, "--build", "build", "--target", "clean")
+    case (BuildTool.CMake, BuildTask.Build)        => Seq(executable, "--build", "build")
+    case (BuildTool.CMake, BuildTask.Test)         => Seq("ctest", "--test-dir", "build")
+    case (BuildTool.CMake, BuildTask.Run)          => Seq(executable, "--build", "build", "--target", "run")
+    case (BuildTool.Cargo, BuildTask.Configure)    => Seq(executable, "--version")
+    case (BuildTool.Cargo, BuildTask.Clean)        => Seq(executable, "clean")
+    case (BuildTool.Cargo, BuildTask.Build)        => Seq(executable, "build")
+    case (BuildTool.Cargo, BuildTask.Test)         => Seq(executable, "test")
+    case (BuildTool.Cargo, BuildTask.Run)          => Seq(executable, "run")
+    case (BuildTool.Python, BuildTask.Configure)   => Seq(executable, "--version")
+    case (BuildTool.Python, BuildTask.Clean)       => Seq(executable, "--version")
+    case (BuildTool.Python, BuildTask.Build)       => Seq(executable, "-m", "compileall", "-q", ".")
+    case (BuildTool.Python, BuildTask.Test)        => Seq(executable, "-m", "pytest")
+    case (BuildTool.Python, BuildTask.Run)         => Seq(executable, "app.py")
+    case (BuildTool.DotNet, BuildTask.Configure)   => Seq(executable, "restore")
     case (BuildTool.ScalaCli, BuildTask.Configure) => Seq(executable, "version")
-    case (BuildTool.ScalaCli, BuildTask.Clean) => Seq(executable, "clean", ".")
-    case (BuildTool.ScalaCli, BuildTask.Build) => Seq(executable, "compile", ".")
-    case (BuildTool.ScalaCli, BuildTask.Test) => Seq(executable, "test", ".")
-    case (BuildTool.ScalaCli, BuildTask.Run) => Seq(executable, "run", ".")
-    case (BuildTool.DotNet, task) => Seq(executable, task.productPrefix.toLowerCase)
+    case (BuildTool.ScalaCli, BuildTask.Clean)     => Seq(executable, "clean", ".")
+    case (BuildTool.ScalaCli, BuildTask.Build)     => Seq(executable, "compile", ".")
+    case (BuildTool.ScalaCli, BuildTask.Test)      => Seq(executable, "test", ".")
+    case (BuildTool.ScalaCli, BuildTask.Run)       => Seq(executable, "run", ".")
+    case (BuildTool.DotNet, task)                  => Seq(executable, task.productPrefix.toLowerCase)
 
 case class ThemeDefinition(
-    id: String,
-    name: String,
-    base: String,
-    background: String,
-    panel: String,
-    text: String,
-    muted: String,
-    accent: String,
-    codeBackground: String,
-    /** Colours of the code by the names in `ThemeDefinition.codeColours`. What is missing is chosen by aivrelon. */
-    code: Map[String, String] = Map.empty
+  id: String,
+  name: String,
+  base: String,
+  background: String,
+  panel: String,
+  text: String,
+  muted: String,
+  accent: String,
+  codeBackground: String,
+  /** Colours of the code by the names in `ThemeDefinition.codeColours`. What is missing is chosen by aivrelon. */
+  code: Map[String, String] = Map.empty
 ):
   def serialized: String =
     def quote(value: String): String =
       value.flatMap {
-        case '"' => "\\\""
-        case '\\' => "\\\\"
-        case '\n' => "\\n"
-        case '\r' => "\\r"
-        case '\t' => "\\t"
+        case '"'                => "\\\""
+        case '\\'               => "\\\\"
+        case '\n'               => "\\n"
+        case '\r'               => "\\r"
+        case '\t'               => "\\t"
         case char if char < ' ' => f"\\u${char.toInt}%04x"
-        case char => char.toString
+        case char               => char.toString
       }
     Seq(
-      "id" -> id, "name" -> name, "base" -> base, "background" -> background,
-      "panel" -> panel, "text" -> text, "muted" -> muted, "accent" -> accent,
+      "id" -> id,
+      "name" -> name,
+      "base" -> base,
+      "background" -> background,
+      "panel" -> panel,
+      "text" -> text,
+      "muted" -> muted,
+      "accent" -> accent,
       "codeBackground" -> codeBackground
     ).map((key, value) => s""""$key":"${quote(value)}"""").mkString("{", ",", "}")
 
@@ -132,7 +146,8 @@ object ThemeContract:
     else if theme.base != "dark" && theme.base != "light" then Left("Theme base must be 'dark' or 'light'")
     else if !colors.forall(color => hex.matches(color)) then Left("All colors must use #RRGGBB")
     else if contrast(theme.text, theme.background) < 4.5 then Left("Text/background contrast must be at least 4.5:1")
-    else if contrast(theme.accent, theme.codeBackground) < 3.0 then Left("Accent/code background contrast must be at least 3:1")
+    else if contrast(theme.accent, theme.codeBackground) < 3.0 then
+      Left("Accent/code background contrast must be at least 3:1")
     else Right(theme)
 
   def parse(json: String): Either[String, ThemeDefinition] =
@@ -150,21 +165,21 @@ object ThemeContract:
           index += 1
           if index >= value.length then return Left("Invalid JSON escape")
           value.charAt(index) match
-            case '"' => result.append('"')
+            case '"'  => result.append('"')
             case '\\' => result.append('\\')
-            case '/' => result.append('/')
-            case 'b' => result.append('\b')
-            case 'f' => result.append('\f')
-            case 'n' => result.append('\n')
-            case 'r' => result.append('\r')
-            case 't' => result.append('\t')
-            case 'u' =>
+            case '/'  => result.append('/')
+            case 'b'  => result.append('\b')
+            case 'f'  => result.append('\f')
+            case 'n'  => result.append('\n')
+            case 'r'  => result.append('\r')
+            case 't'  => result.append('\t')
+            case 'u'  =>
               if index + 4 >= value.length then return Left("Invalid Unicode escape")
               val hexValue = value.substring(index + 1, index + 5)
               val code = Try(Integer.parseInt(hexValue, 16)).toEither.left.map(_ => "Invalid Unicode escape")
               code match
                 case Left(reason) => return Left(reason)
-                case Right(char) => result.append(char.toChar)
+                case Right(char)  => result.append(char.toChar)
               index += 4
             case _ => return Left("Invalid JSON escape")
         index += 1
@@ -177,7 +192,7 @@ object ThemeContract:
     )
     decoded.find(_.isLeft) match
       case Some(Left(reason)) => Left(reason)
-      case _ =>
+      case _                  =>
         val pairs = decoded.collect { case Right(value) => value }
         val keys = pairs.map(_._1)
         if keys.distinct.size != keys.size then Left("Duplicate JSON fields are not allowed")
@@ -185,8 +200,15 @@ object ThemeContract:
         else
           val values = pairs.toMap
           validate(ThemeDefinition(
-            values("id"), values("name"), values("base"), values("background"), values("panel"),
-            values("text"), values("muted"), values("accent"), values("codeBackground")
+            values("id"),
+            values("name"),
+            values("base"),
+            values("background"),
+            values("panel"),
+            values("text"),
+            values("muted"),
+            values("accent"),
+            values("codeBackground")
           ))
 
   def generatorPrompt(mood: String): String =

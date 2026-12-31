@@ -1,0 +1,22 @@
+# The files that come from aivrelon are the ones of the commit in ide-revision. Every installer waits for this.
+name: Shared files
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare the shared files with aivrelon
+        run: |
+          pin="$(cat ide-revision)"
+          [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "ide-revision names no commit: $pin"; exit 1; }
+          sudo apt-get update -q && sudo apt-get install -qy zsh
+          git init -q ../aivrelon && cd ../aivrelon
+          git fetch -q --depth 1 https://github.com/leralaine/aivrelon "$pin"
+          git checkout -q FETCH_HEAD
+          [[ "$(git rev-parse HEAD)" == "$pin" ]]
+          "$GITHUB_WORKSPACE/sync.sh" --check .

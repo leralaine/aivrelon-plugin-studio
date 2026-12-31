@@ -7,7 +7,10 @@ concurrency: { group: "linux-${{ github.ref }}", cancel-in-progress: true }
 permissions:
   contents: write
 jobs:
+  shared:
+    uses: ./.github/workflows/shared.yml
   arch:
+    needs: shared
     runs-on: ubuntu-latest
     container: archlinux:latest
     timeout-minutes: 30

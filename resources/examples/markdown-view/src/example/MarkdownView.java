@@ -11,12 +11,17 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.VBox;
 
-/** A panel that draws Markdown while it is being typed, and colours for .md files. */
+/**
+ * A panel that draws Markdown while it is being typed, and colours for .md files. It runs on a thread of its own
+ * ("thread": "background"): the text is read there, and only the finished page goes to the window.
+ */
 public class MarkdownView implements Plugin {
     private final VBox page = new VBox(8);
+    private PluginContext context;
 
     @Override
     public void start(PluginContext context) {
+        this.context = context;
         page.getStyleClass().add("side-view");
         ScrollPane scroll = new ScrollPane(page);
         scroll.setFitToWidth(true);
@@ -49,8 +54,9 @@ public class MarkdownView implements Plugin {
     }
 
     private void draw(EditorState state) {
-        if (state.file().toLowerCase().endsWith(".md")) page.getChildren().setAll(blocks(state.text()));
-        else page.getChildren().setAll(label("Open a file that ends with .md", "muted"));
+        List<Node> shown = state.file().toLowerCase().endsWith(".md") ? blocks(state.text())
+                : List.of(label("Open a file that ends with .md", "muted"));
+        context.ui(() -> page.getChildren().setAll(shown));
     }
 
     /** One node for every heading, paragraph, list item, quote and piece of code. */

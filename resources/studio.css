@@ -2,3 +2,7 @@
 .studio-side { -fx-padding: 16px; -fx-pref-width: 220px; -fx-min-width: 220px; -fx-max-width: 220px; -fx-background-radius: 0; }
 .studio .split-pane > .split-pane-divider { -fx-background-color: transparent; }
 .studio .code-output { -fx-font-size: 0.92em; }
+/* The verdict can be reached with the keyboard, so it shows where the focus is. */
+.studio .label:focused { -fx-border-color: -forge-accent; -fx-border-radius: 6px; }
+/* The row that the keys move, also when another one is selected. */
+.studio .list-view:focused .list-cell:filled:focused { -fx-border-color: -forge-accent; -fx-border-radius: 6px; }

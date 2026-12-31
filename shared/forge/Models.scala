@@ -19,10 +19,33 @@ enum Language(val title: String, val extension: String, val color: String):
   case Text extends Language("Text", "txt", "#b7bdd9")
 
 object Language:
-  private val others = Map("kts" -> Kotlin, "sc" -> Scala, "sbt" -> Scala, "cc" -> Cpp, "cxx" -> Cpp, "h" -> Cpp, "hpp" -> Cpp, "mjs" -> JavaScript, "cjs" -> JavaScript, "jsx" -> JavaScript,
-    "mts" -> TypeScript, "cts" -> TypeScript, "tsx" -> TypeScript, "htm" -> Html, "vue" -> Html, "svelte" -> Html, "scss" -> Css, "less" -> Css, "jsonc" -> Json, "razor" -> Html, "cshtml" -> Html)
+  private val others = Map(
+    "kts" -> Kotlin,
+    "sc" -> Scala,
+    "sbt" -> Scala,
+    "cc" -> Cpp,
+    "cxx" -> Cpp,
+    "h" -> Cpp,
+    "hpp" -> Cpp,
+    "mjs" -> JavaScript,
+    "cjs" -> JavaScript,
+    "jsx" -> JavaScript,
+    "mts" -> TypeScript,
+    "cts" -> TypeScript,
+    "tsx" -> TypeScript,
+    "htm" -> Html,
+    "vue" -> Html,
+    "svelte" -> Html,
+    "scss" -> Css,
+    "less" -> Css,
+    "jsonc" -> Json,
+    "razor" -> Html,
+    "cshtml" -> Html
+  )
+
   /** The language of an extension without its dot, in small letters. */
-  def of(extension: String): Option[Language] = Language.values.find(language => language != Text && language.extension == extension).orElse(others.get(extension))
+  def of(extension: String): Option[Language] =
+    Language.values.find(language => language != Text && language.extension == extension).orElse(others.get(extension))
 
 enum PerformanceMode(val title: String, val subtitle: String):
   case Notepad extends PerformanceMode("Notepad", "Instant launch · essentials only")
@@ -36,7 +59,6 @@ case class SourceFile(val name: String, val language: Language, val initialCode:
     buffer.clear()
     buffer.append(value)
 
-
 /** From how many imports of one package a star is written. */
 case class StarLimits(classes: Int = StarLimits.usual, statics: Int = StarLimits.usual)
 object StarLimits:
@@ -44,7 +66,9 @@ object StarLimits:
 
 object DemoData:
   val files: Vector[SourceFile] = Vector(
-    SourceFile("main.swift", Language.Swift,
+    SourceFile(
+      "main.swift",
+      Language.Swift,
       """import Foundation
         |
         |struct BuildProfile {
@@ -61,8 +85,11 @@ object DemoData:
         |let profile = BuildProfile(name: "release", optimization: 3)
         |try profile.validate()
         |print("aivrelon: \(profile.name) is ready")
-        |""".stripMargin),
-    SourceFile("engine.cpp", Language.Cpp,
+        |""".stripMargin
+    ),
+    SourceFile(
+      "engine.cpp",
+      Language.Cpp,
       """#include <iostream>
         |#include <vector>
         |
@@ -78,8 +105,11 @@ object DemoData:
         |    }
         |    return 0;
         |}
-        |""".stripMargin),
-    SourceFile("Application.java", Language.Java,
+        |""".stripMargin
+    ),
+    SourceFile(
+      "Application.java",
+      Language.Java,
       """package aivrelon.demo;
         |
         |import java.util.List;
@@ -95,8 +125,11 @@ object DemoData:
         |        });
         |    }
         |}
-        |""".stripMargin),
-    SourceFile("ContentView.kt", Language.Kotlin,
+        |""".stripMargin
+    ),
+    SourceFile(
+      "ContentView.kt",
+      Language.Kotlin,
       """package aivrelon.demo
         |
         |import androidx.compose.foundation.layout.*
@@ -131,8 +164,11 @@ object DemoData:
         |        }
         |    }
         |}
-        |""".stripMargin),
-    SourceFile("Pipeline.kt", Language.Kotlin,
+        |""".stripMargin
+    ),
+    SourceFile(
+      "Pipeline.kt",
+      Language.Kotlin,
       """package aivrelon.demo
         |
         |data class Task(val id: Int, val title: String)
@@ -142,8 +178,11 @@ object DemoData:
         |    tasks.filter { it.id > 0 }
         |        .forEach { println("Running ${it.title}") }
         |}
-        |""".stripMargin),
-    SourceFile("server.go", Language.Go,
+        |""".stripMargin
+    ),
+    SourceFile(
+      "server.go",
+      Language.Go,
       """package main
         |
         |import (
@@ -158,8 +197,11 @@ object DemoData:
         |    fmt.Println("Listening on :8080")
         |    http.ListenAndServe(":8080", nil)
         |}
-        |""".stripMargin),
-    SourceFile("main.rs", Language.Rust,
+        |""".stripMargin
+    ),
+    SourceFile(
+      "main.rs",
+      Language.Rust,
       """#[derive(Debug)]
         |struct BuildProfile {
         |    name: String,
@@ -182,8 +224,11 @@ object DemoData:
         |        Err(error) => eprintln!("{}", error),
         |    }
         |}
-        |""".stripMargin),
-    SourceFile("app.py", Language.Python,
+        |""".stripMargin
+    ),
+    SourceFile(
+      "app.py",
+      Language.Python,
       """from fastapi import FastAPI
         |from pydantic import BaseModel
         |
@@ -200,6 +245,6 @@ object DemoData:
         |@app.post("/builds")
         |def create_build(profile: BuildProfile) -> dict[str, str | int]:
         |    return {"name": profile.name, "optimization": profile.optimization}
-        |""".stripMargin)
+        |""".stripMargin
+    )
   )
-

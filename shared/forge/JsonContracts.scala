@@ -16,15 +16,16 @@ object JsonContracts:
         if escaped then escaped = false
         else if char == '\\' then escaped = true
         else if char == '"' then inString = false
-      else char match
-        case '"' if depth > 0 => inString = true
-        case '{' =>
-          if depth == 0 then start = index
-          depth += 1
-        case '}' if depth > 0 =>
-          depth -= 1
-          if depth == 0 then objects += raw.substring(start, index + 1)
-        case _ => ()
+      else
+        char match
+          case '"' if depth > 0 => inString = true
+          case '{'              =>
+            if depth == 0 then start = index
+            depth += 1
+          case '}' if depth > 0 =>
+            depth -= 1
+            if depth == 0 then objects += raw.substring(start, index + 1)
+          case _ => ()
       index += 1
     val completed = objects.result()
     if completed.isEmpty then Left("Expected one JSON object") else Right(completed.last)

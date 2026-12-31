@@ -8,6 +8,8 @@
 /* Text */
 .soft { -fx-text-fill: -forge-text-soft; }
 .muted, .field-label { -fx-text-fill: -forge-muted; }
+/* JavaFX draws "…" in the System font at 13 and 14 points as two dots: text that is cut ends with three periods. */
+.label, .button, .toggle-button, .check-box, .radio-button, .hyperlink, .cell, .menu-button, .tab-pane .tab-label { -fx-ellipsis-string: "..."; }
 .tiny { -fx-font-size: 0.85em; }
 .small, .field-label { -fx-font-size: 0.92em; }
 .wrap { -fx-wrap-text: true; }
@@ -17,6 +19,9 @@
 .greeting { -fx-font-size: 1.2em; }
 .accent-text { -fx-text-fill: -forge-accent-text; }
 .danger-text { -fx-text-fill: -forge-danger; }
+.warning-text { -fx-text-fill: -forge-warning; }
+/* What must be read before a decision stands on a solid surface, not on the colours of the window. */
+.warning-box { -fx-background-color: -forge-panel-solid; -fx-background-radius: 9px; -fx-border-color: -forge-danger; -fx-border-radius: 9px; -fx-padding: 8px 12px; }
 
 /* Controls */
 .button, .menu-button, .combo-box, .text-field {
@@ -35,13 +40,13 @@
 }
 .button:pressed { -fx-opacity: 0.8; }
 .button:focus-visible, .menu-button:focus-visible, .combo-box:focus-visible, .text-field:focused, .text-area:focused { -fx-border-color: -forge-accent; }
-.button:disabled, .menu-button:disabled, .combo-box:disabled, .text-field:disabled { -fx-opacity: 0.45; }
+.button:disabled, .menu-button:disabled, .combo-box:disabled, .text-field:disabled { -fx-opacity: 0.6; }
 .primary-button, .dialog-pane .button:default {
     -fx-background-color: -forge-accent-strong; -fx-border-color: -forge-highlight;
     -fx-text-fill: -forge-on-accent; -fx-font-weight: bold;
 }
 .primary-button:hover, .dialog-pane .button:default:hover { -fx-background-color: derive(-forge-accent-strong, 14%); }
-.dialog-pane .button.danger-button, .button.danger-button { -fx-background-color: transparent; -fx-border-color: -forge-danger; -fx-text-fill: -forge-danger; }
+.dialog-pane .button.danger-button, .button.danger-button { -fx-background-color: -forge-panel-solid; -fx-border-color: -forge-danger; -fx-text-fill: -forge-danger; }
 .dialog-pane .button.danger-button:hover, .button.danger-button:hover { -fx-background-color: -forge-control-hover; }
 .link-button { -fx-background-color: transparent; -fx-border-color: transparent; -fx-text-fill: -forge-accent-text; -fx-padding: 4px 8px; }
 .chip-button { -fx-background-radius: 15px; -fx-border-radius: 15px; }
@@ -49,6 +54,10 @@
 .icon-button { -fx-min-width: 30px; -fx-pref-width: 30px; }
 .nav-button { -fx-min-width: 38px; -fx-pref-width: 38px; -fx-min-height: 38px; -fx-pref-height: 38px; }
 .nav-button.selected { -fx-background-color: -forge-accent-strong; -fx-border-color: -forge-highlight; }
+/* The focus of the keyboard is seen on every kind of button. The line grows outwards, so nothing moves. */
+.app-root .button:focus-visible, .app-root .menu-button:focus-visible, .app-root .combo-box:focus-visible, .app-root .check-box:focus-visible > .box {
+    -fx-border-color: -forge-text; -fx-border-width: 2px; -fx-border-insets: -1px;
+}
 .line-icon { -fx-fill: transparent; -fx-stroke: -forge-text; -fx-stroke-width: 1.6; -fx-stroke-line-cap: round; -fx-stroke-line-join: round; }
 .icon-more { -fx-stroke-width: 2.4; }
 .nav-button.selected .line-icon, .primary-button .line-icon { -fx-stroke: -forge-on-accent; }
@@ -131,6 +140,7 @@
 .tab-pane .tab:selected .tab-label { -fx-text-fill: -forge-text; -fx-font-weight: bold; }
 .tab-pane .tab .focus-indicator { -fx-border-color: transparent; }
 .tab-pane .tab-close-button { -fx-background-color: -forge-muted; }
+.tab-pane > .tab-header-area > .headers-region > .tab > .tab-container > .tab-close-button { -fx-background-insets: 7.5px; }
 .tab-pane .control-buttons-tab .tab-down-button { -fx-background-color: -forge-control; -fx-background-radius: 7px; }
 .tab-pane .control-buttons-tab .arrow { -fx-background-color: -forge-text-soft; }
 
@@ -166,7 +176,10 @@
     -fx-border-radius: 14px; -fx-border-width: 1px; -fx-padding: 12px;
 }
 .topbar { -fx-min-height: 52px; -fx-pref-height: 52px; -fx-padding: 0 14px 0 10px; -fx-background-color: -forge-raised; -fx-border-color: transparent transparent -forge-border transparent; }
-.nav-rail { -fx-min-width: 60px; -fx-pref-width: 60px; -fx-padding: 11px 0; -fx-spacing: 9px; }
+.rail-divider { -fx-padding: 4px 10px; }
+.rail-scroll, .rail-scroll > .viewport { -fx-background-color: transparent; -fx-background-insets: 0; -fx-padding: 0; -fx-border-color: transparent; }
+/* The gaps of the rail are set by the code to fit its height (IdeSides.fitRail): a -fx-spacing here took them back. */
+.nav-rail { -fx-min-width: 60px; -fx-pref-width: 60px; -fx-padding: 11px 0; }
 .glass-panel { -fx-background-color: -forge-panel; -fx-border-color: -forge-highlight -forge-border transparent -forge-border; -fx-effect: dropshadow(gaussian, -forge-shadow, 20, 0, 0, 5); }
 .side-content { -fx-background-radius: 14px 0 0 0; -fx-border-radius: 14px 0 0 0; }
 .pane-header { -fx-min-height: 46px; -fx-pref-height: 46px; -fx-padding: 0 8px 0 14px; -fx-border-color: transparent transparent -forge-border transparent; }
@@ -197,6 +210,7 @@
 .status-pill { -fx-padding: 1px 8px; -fx-background-color: -forge-control; -fx-background-radius: 9px; -fx-font-size: 0.85em; -fx-font-weight: bold; -fx-text-fill: -forge-muted; }
 .status-pill.success { -fx-text-fill: -forge-success; }
 .status-pill.warning { -fx-text-fill: -forge-warning; }
+.status-pill.danger { -fx-text-fill: -forge-danger; }
 .status-pill.accent { -fx-text-fill: -forge-accent-text; }
 .live-state { -fx-text-fill: -forge-success; }
 .step-number { -fx-background-color: -forge-accent-strong; -fx-text-fill: -forge-on-accent; -fx-font-weight: bold; -fx-background-radius: 7px; -fx-padding: 4px 9px; }
@@ -225,6 +239,15 @@
 .code-area .paragraph-box .comment { -fx-fill: -forge-syn-comment; }
 /* A name that breaks a naming convention: yellow and underlined. JavaFX draws no wavy line in text. Listed after the colours above, so it wins. */
 .code-area .paragraph-box .naming-warning { -fx-fill: -forge-warning; -fx-underline: true; }
+.code-area .paragraph-box .find-match { -rtfx-background-color: rgba(255, 190, 0, 0.38); }
+.find-hit { -fx-font-weight: bold; -fx-fill: -forge-text; }
+.find-line { -fx-fill: -forge-text; }
+.find-bar { -fx-padding: 6px 10px; -fx-background-color: -forge-panel; -fx-border-color: transparent transparent -forge-border transparent; }
+.find-toggle { -fx-font-family: "Menlo"; -fx-font-size: 11px; -fx-min-width: 28px; -fx-min-height: 24px; }
+/* A switch that is on looks on: in the window Aa on and W off looked the same (aivrelon-137). */
+.find-toggle:selected { -fx-background-color: -forge-accent-strong; -fx-text-fill: -forge-on-accent; -fx-border-color: -forge-accent-strong; }
+.code-area .paragraph-box .error-underline { -rtfx-underline-color: -forge-danger; -rtfx-underline-width: 1.5px; -rtfx-underline-dash-array: 3 2; }
+.code-area .paragraph-box .warning-underline { -rtfx-underline-color: -forge-warning; -rtfx-underline-width: 1px; -rtfx-underline-dash-array: 2 2; }
 .code-area .has-error { -fx-background-color: rgba(255, 98, 104, 0.16); }
 .code-area .paragraph-box .imports-folded .text { -fx-fill: transparent; }
 .fold-chip { -fx-background-color: -forge-code-line; -fx-background-radius: 6px; -fx-text-fill: -forge-code-muted; -fx-font-family: "Menlo"; -fx-font-size: 12px; -fx-padding: 1px 8px; -fx-cursor: hand; }
@@ -235,6 +258,8 @@
 .code-area .paragraph-box .lineno.breakpoint.conditional { -fx-background-color: #d98b1f; }
 .fold-mark { -fx-text-fill: -forge-code-muted; -fx-font-size: 12px; -fx-min-width: 12px; -fx-alignment: center; -fx-cursor: hand; }
 .fold-mark:hover { -fx-text-fill: -forge-code-text; }
+.problem-mark { -fx-text-fill: -forge-danger; -fx-font-size: 9px; -fx-min-width: 10px; -fx-pref-width: 10px; -fx-alignment: center; }
+.problem-mark.warning { -fx-text-fill: -forge-warning; }
 .fold-chip:hover { -fx-text-fill: -forge-code-text; }
 .import-question { -fx-text-fill: -forge-text-soft; -fx-font-size: 12px; -fx-padding: 4px 8px 0 8px; }
 
@@ -260,7 +285,7 @@
 .bottom-tabs > .tab-content-area { -fx-background-color: -forge-console; }
 .tool-view { -fx-padding: 8px 12px; -fx-spacing: 8px; }
 .terminal-output, .terminal-input, .code-output { -fx-font-family: "Menlo"; }
-.terminal-sample { -fx-text-fill: -forge-code-text; }
+.terminal-sample { -fx-text-fill: -forge-console-text; }
 .terminal-output, .terminal-input { -fx-background-color: transparent; -fx-border-color: transparent; }
 .terminal-input { -fx-border-color: -forge-border transparent transparent transparent; -fx-border-radius: 0; -fx-background-radius: 0; }
 .code-output { -fx-background-color: -forge-console; }
@@ -289,6 +314,7 @@
 .diff-view .diff-add { -fx-background-color: rgba(70, 200, 130, 0.20); }
 .diff-view .diff-del { -fx-background-color: rgba(255, 98, 104, 0.20); }
 .diff-view .diff-hunk { -fx-background-color: rgba(125, 150, 255, 0.16); }
+.diff-view .diff-mark { -fx-background-color: rgba(240, 160, 48, 0.22); }
 
 /* Profiles: Notepad trades decoration for speed */
 .performance-notepad .glass-panel { -fx-effect: none; }
@@ -315,3 +341,96 @@
 .code-area .paragraph-box .coverage.covered { -fx-background-color: -forge-success; }
 .code-area .paragraph-box .coverage.partial { -fx-background-color: -forge-warning; }
 .code-area .paragraph-box .coverage.missed { -fx-background-color: -forge-danger; }
+
+/* Prism: the parts of the window are separate calm panels with a small gap; glass only on the bars.
+   Spacing in steps of 4px, panels rounded by 11px, small buttons by 8px. */
+.prism .topbar { -fx-background-color: -forge-raised; }
+.prism .workspace-navigation { -fx-padding: 5px 0 5px 5px; -fx-spacing: 1px; }
+.prism .nav-rail {
+    -fx-min-width: 48px; -fx-pref-width: 48px; -fx-padding: 8px 0;
+    -fx-background-color: -forge-raised; -fx-background-radius: 11px; -fx-border-color: -forge-border; -fx-border-radius: 11px;
+}
+.prism .nav-button { -fx-min-width: 34px; -fx-pref-width: 34px; -fx-min-height: 34px; -fx-pref-height: 34px; }
+.prism .nav-button.selected { -fx-background-color: -forge-selection; -fx-border-color: -forge-border; }
+.prism .nav-button.selected .line-icon { -fx-stroke: -forge-accent-text; }
+.prism .nav-button.selected .plugin-mark { -fx-text-fill: -forge-accent-text; }
+.prism .side-content, .prism .ai-panel {
+    -fx-background-radius: 11px; -fx-border-color: -forge-border; -fx-border-radius: 11px; -fx-effect: null;
+}
+.prism .side-content { -fx-background-insets: 0 0 0 4px; -fx-border-insets: 0 0 0 4px; }
+.prism .ai-panel { -fx-background-insets: 5px 5px 5px 0; -fx-border-insets: 5px 5px 5px 0; }
+.prism .editor-workspace {
+    -fx-background-color: -forge-code-bg; -fx-background-radius: 11px;
+    -fx-border-color: -forge-border; -fx-border-radius: 11px; -fx-background-insets: 5px 4px; -fx-border-insets: 5px 4px;
+}
+.prism .editor-workspace { -fx-padding: 6px 5px; }
+.prism .editor-shell { -fx-background-color: -forge-code-bg; }
+.prism .bottom-tabs {
+    -fx-background-insets: 0 5px 4px 5px; -fx-border-insets: 0 5px 4px 5px; -fx-padding: 0 6px 5px 6px;
+    -fx-background-radius: 11px; -fx-border-color: -forge-border; -fx-border-radius: 11px;
+}
+.prism .button, .prism .menu-button, .prism .combo-box, .prism .text-field { -fx-background-radius: 8px; -fx-border-radius: 8px; }
+.prism .nav-button { -fx-background-radius: 9px; -fx-border-radius: 9px; }
+.prism .editor-tabs .tab:selected { -fx-background-color: -forge-selection; -fx-border-color: transparent transparent -forge-accent transparent; -fx-border-width: 0 0 2px 0; -fx-background-radius: 7px 7px 0 0; }
+
+/* Start page, shown when no project is open. */
+.start-scroll, .start-scroll > .viewport { -fx-background-color: -forge-code-bg; -fx-background: -forge-code-bg; }
+.start-page { -fx-padding: 48 56 32 56; -fx-background-color: -forge-code-bg; }
+.start-title { -fx-font-size: 24px; -fx-font-weight: bold; }
+.start-card-title { -fx-font-weight: bold; -fx-font-size: 1.08em; }
+.start-card { -fx-alignment: top-left; -fx-text-alignment: left; -fx-padding: 14; -fx-background-radius: 12; -fx-border-radius: 12; }
+/* The start page stands on the colour of the code, which is dark in light themes too: its words take the colour of code. */
+.start-page .label, .start-page .start-title, .start-page .field-label { -fx-text-fill: -forge-code-text; }
+.start-page .muted { -fx-text-fill: -forge-code-text; -fx-opacity: 0.72; }
+.start-page .button { -fx-background-color: derive(-forge-code-bg, 16%); -fx-text-fill: -forge-code-text; -fx-border-color: derive(-forge-code-bg, 34%); }
+.start-page .button:hover { -fx-border-color: -forge-accent; }
+.start-page .link-button { -fx-background-color: transparent; -fx-border-color: transparent; -fx-text-fill: -forge-accent-text; }
+
+/* Workflows: a step is a card, an arrow stands between columns, the colour says how the step ended. */
+.workflow-step { -fx-background-color: -forge-control; -fx-background-radius: 10px; -fx-border-color: -forge-border; -fx-border-radius: 10px; -fx-padding: 8px 14px; -fx-min-width: 110px; -fx-text-fill: -forge-text; -fx-cursor: hand; }
+.workflow-step:hover { -fx-border-color: -forge-accent; }
+.workflow-passed { -fx-border-color: -forge-success; -fx-border-width: 2px; }
+.workflow-failed { -fx-border-color: -forge-danger; -fx-border-width: 2px; }
+.workflow-waiting { -fx-border-color: -forge-warning; -fx-border-width: 2px; }
+.workflow-skipped { -fx-opacity: 0.6; }
+.workflow-arrow { -fx-text-fill: -forge-muted; -fx-font-size: 18px; }
+.workflow-running { -fx-border-color: -forge-accent; -fx-border-width: 2px; }
+.workflow-chosen { -fx-background-color: -forge-selection; }
+
+/* Settings: the sections are a list beside the page, a search above it finds a section by any setting it holds. */
+.settings-navigation {
+    -fx-padding: 16px 10px 12px 14px; -fx-background-color: -forge-panel;
+    -fx-border-color: transparent -forge-border transparent transparent;
+}
+.settings-sections, .settings-sections > .virtual-flow > .clipped-container > .sheet { -fx-background-color: transparent; -fx-border-color: transparent; -fx-padding: 0; }
+.settings-sections .list-cell {
+    -fx-background-color: transparent; -fx-text-fill: -forge-text-soft; -fx-padding: 6px 10px;
+    -fx-background-radius: 7px; -fx-cursor: hand;
+}
+.settings-sections .list-cell:hover { -fx-background-color: -forge-control; }
+.settings-sections .list-cell:filled:selected {
+    -fx-background-color: -forge-selection; -fx-text-fill: -forge-text; -fx-font-weight: bold;
+    -fx-border-color: -forge-border; -fx-border-radius: 7px;
+}
+.settings-sections .list-cell:empty { -fx-background-color: transparent; }
+.settings-heading { -fx-padding: 18px 24px 2px 24px; }
+.settings-title { -fx-font-size: 1.38em; -fx-font-weight: bold; -fx-text-fill: -forge-text; }
+.settings-sheet .scroll-pane, .settings-sheet .scroll-pane > .viewport { -fx-background-color: transparent; -fx-background: transparent; }
+
+/* Prism: the tabs of the lower panel are quiet words, the chosen one underlined in the accent; the status bar is glass. */
+.prism .bottom-tabs > .tab-header-area .tab { -fx-background-radius: 0; -fx-border-radius: 0; -fx-padding: 2px 8px; }
+.prism .bottom-tabs > .tab-header-area .tab:selected {
+    -fx-background-color: transparent; -fx-border-color: transparent transparent -forge-accent transparent; -fx-border-width: 0 0 2px 0;
+}
+.prism .statusbar { -fx-background-color: -forge-raised; -fx-border-color: -forge-border transparent transparent transparent; }
+
+/* Tests: the run in numbers, each a small tile; the colour of a number says what it counts. */
+.test-metrics { -fx-padding: 6px 0 8px 0; }
+.test-metric {
+    -fx-padding: 8px 14px; -fx-min-width: 110px; -fx-background-color: -forge-control;
+    -fx-background-radius: 9px; -fx-border-color: -forge-border; -fx-border-radius: 9px;
+}
+.test-metric-number { -fx-font-size: 1.5em; -fx-font-weight: bold; -fx-text-fill: -forge-text; }
+.test-metric-number.passed { -fx-text-fill: -forge-success; }
+.test-metric-number.failed { -fx-text-fill: -forge-danger; }
+.test-metric-number.skipped { -fx-text-fill: -forge-text-soft; }

@@ -24,6 +24,6 @@ class JournalTest extends munit.FunSuite:
 
   test("the reason of a refusal comes first") {
     val text = Ai.refusal(Ai.Program(forge.CliKind.ChatGPT), "--------\nworkdir: x\nERROR: You’ve hit your usage limit. Try again at 4:30 PM.\nERROR: You’ve hit your usage limit. Try again at 4:30 PM.")
-    assertEquals(text, "ChatGPT could not answer: You’ve hit your usage limit. Try again at 4:30 PM.")
+    assertEquals(text, "Codex could not answer: You’ve hit your usage limit. Try again at 4:30 PM.")
     assert(Ai.refusal(Ai.Program(forge.CliKind.Claude), "Failed to authenticate. API Error: 401 OAuth access token has expired.").contains("/login"))
   }

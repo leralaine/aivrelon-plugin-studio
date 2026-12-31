@@ -29,10 +29,10 @@ object PluginPanel:
     reader.only(PluginFormat.actions.map(_._1).find(_.name == "panel").get.keys)
     val items = reader.objects("items").map(item)
     val ids = items.collect {
-      case PanelItem.Button(id, _, _) => id
-      case PanelItem.Field(id, _, _) => id
-      case PanelItem.Rows(id, _) => id
-      case PanelItem.Switch(id, _, _) => id
+      case PanelItem.Button(id, _, _)       => id
+      case PanelItem.Field(id, _, _)        => id
+      case PanelItem.Rows(id, _)            => id
+      case PanelItem.Switch(id, _, _)       => id
       case PanelItem.Slider(id, _, _, _, _) => id
     }
     ids.diff(ids.distinct).distinct.foreach(id => reader.fail("items", s"\"$id\" is used more than once."))
@@ -52,10 +52,13 @@ object PluginPanel:
       case "field" =>
         PanelItem.Field(reader.text("id", 100), reader.text("label", 100), reader.plain("value", 10000))
       case "list" =>
-        PanelItem.Rows(reader.text("id", 100), reader.objects("rows", 500).map { row =>
-          row.only(Vector("id", "text"))
-          (row.text("id", 1000), row.text("text", 1000))
-        })
+        PanelItem.Rows(
+          reader.text("id", 100),
+          reader.objects("rows", 500).map { row =>
+            row.only(Vector("id", "text"))
+            (row.text("id", 1000), row.text("text", 1000))
+          }
+        )
       case "table" =>
         PanelItem.Table(reader.texts("columns", 20), reader.tables("rows", 500))
       case "switch" =>
@@ -64,7 +67,13 @@ object PluginPanel:
         val min = reader.decimal("min", 0)
         val max = reader.decimal("max", 100)
         if min >= max then reader.fail("max", "It must be greater than \"min\".")
-        PanelItem.Slider(reader.text("id", 100), reader.text("label", 100), min, max, reader.decimal("value", min).max(min).min(max.max(min)))
+        PanelItem.Slider(
+          reader.text("id", 100),
+          reader.text("label", 100),
+          min,
+          max,
+          reader.decimal("value", min).max(min).min(max.max(min))
+        )
       case found =>
         if found.nonEmpty then reader.oneOf("type", found, types)
         PanelItem.Text("", "normal")
@@ -83,6 +92,7 @@ final class PluginPanelView(event: (String, Option[JsonPrimitive], JsonObject) =
   VBox.setVgrow(scroll, Priority.ALWAYS)
   val node: VBox = VBox(header, scroll)
   VBox.setVgrow(node, Priority.ALWAYS)
+
   /** Everything that can hold the keyboard focus, buttons and lists included. */
   private var parts = Map.empty[String, Control]
   private var shown = Option.empty[PluginPanel]
@@ -91,7 +101,8 @@ final class PluginPanelView(event: (String, Option[JsonPrimitive], JsonObject) =
   /** Keeps what the user is typing: a new value from the script wins only when the script really changed it. */
   def show(panel: PluginPanel): Unit = if !shown.contains(panel) then
     val before = controls
-    val focused = parts.find(_._2.isFocused)
+    // Asked of the scene: `isFocused` is false while another program is in front, and the place would be lost then.
+    val focused = parts.find((_, control) => Option(control.getScene).exists(_.getFocusOwner == control))
     parts = Map.empty
     val position = scroll.getVvalue
     controls = Map.empty
@@ -104,7 +115,8 @@ final class PluginPanelView(event: (String, Option[JsonPrimitive], JsonObject) =
         control.applyCss()
         control.requestFocus()
         (old, control) match
-          case (old: TextField, field: TextField) => field.selectRange(old.getAnchor.min(field.getLength), old.getCaretPosition.min(field.getLength))
+          case (old: TextField, field: TextField) =>
+            field.selectRange(old.getAnchor.min(field.getLength), old.getCaretPosition.min(field.getLength))
           case _ => ()
       }
     }
@@ -117,12 +129,16 @@ final class PluginPanelView(event: (String, Option[JsonPrimitive], JsonObject) =
 
   private def draw(item: PanelItem, before: Map[String, (PanelItem, Control, () => JsonPrimitive)]): Node = item match
     case PanelItem.Text(text, style) =>
-      label(text, "wrap " + (style match
-        case "title" => "row-title"
-        case "muted" => "muted small"
-        case "code" => "plugin-code"
-        case "warning" => "danger-text"
-        case _ => "soft"))
+      label(
+        text,
+        "wrap " +
+          (style match
+            case "title"   => "row-title"
+            case "muted"   => "muted small"
+            case "code"    => "plugin-code"
+            case "warning" => "danger-text"
+            case _         => "soft")
+      )
     case PanelItem.Button(id, text, primary) =>
       val b = button(text, if primary then "primary-button" else "")(fire(id, None))
       b.setMnemonicParsing(false)
@@ -130,7 +146,9 @@ final class PluginPanelView(event: (String, Option[JsonPrimitive], JsonObject) =
       parts += id -> b
       b
     case field @ PanelItem.Field(id, title, value) =>
-      val input = TextField(before.get(id).collect { case (PanelItem.Field(_, _, `value`), old: TextField, _) => old.getText }.getOrElse(value))
+      val input = TextField(before.get(id).collect { case (PanelItem.Field(_, _, `value`), old: TextField, _) =>
+        old.getText
+      }.getOrElse(value))
       input.setOnAction(_ => fire(id, Some(JsonPrimitive(input.getText))))
       parts += id -> input
       controls += id -> (field, input, () => JsonPrimitive(input.getText))
@@ -139,17 +157,23 @@ final class PluginPanelView(event: (String, Option[JsonPrimitive], JsonObject) =
       val check = CheckBox(title)
       check.setMnemonicParsing(false)
       check.setWrapText(true)
-      check.setSelected(before.get(id).collect { case (PanelItem.Switch(_, _, `on`), old: CheckBox, _) => old.isSelected }.getOrElse(on))
+      check.setSelected(before.get(id).collect { case (PanelItem.Switch(_, _, `on`), old: CheckBox, _) =>
+        old.isSelected
+      }.getOrElse(on))
       check.setOnAction(_ => fire(id, Some(JsonPrimitive(check.isSelected))))
       parts += id -> check
       controls += id -> (switch, check, () => JsonPrimitive(check.isSelected))
       check
     case item @ PanelItem.Slider(id, title, min, max, value) =>
-      val start = before.get(id).collect { case (PanelItem.Slider(_, _, `min`, `max`, `value`), old: Slider, _) => old.getValue }.getOrElse(value)
+      val start = before.get(id).collect { case (PanelItem.Slider(_, _, `min`, `max`, `value`), old: Slider, _) =>
+        old.getValue
+      }.getOrElse(value)
       val slider = Slider(min, max, start)
       // Whole numbers for ordinary ranges, fractions for small ones.
-      def rounded: Double = if max - min >= 5 then slider.getValue.round.toDouble else (slider.getValue * 100).round / 100.0
-      def primitive: JsonPrimitive = if rounded == rounded.round then JsonPrimitive(rounded.round) else JsonPrimitive(rounded)
+      def rounded: Double =
+        if max - min >= 5 then slider.getValue.round.toDouble else (slider.getValue * 100).round / 100.0
+      def primitive: JsonPrimitive =
+        if rounded == rounded.round then JsonPrimitive(rounded.round) else JsonPrimitive(rounded)
       val amount = label(primitive.getAsString, "small")
       var sent = primitive
       def settle(): Unit = if !slider.isValueChanging && primitive != sent then
@@ -169,12 +193,15 @@ final class PluginPanelView(event: (String, Option[JsonPrimitive], JsonObject) =
       parts += id -> list
       list.setPrefHeight(rows.size.max(1).min(14) * 28 + 4)
       list.setPlaceholder(label("Nothing here", "muted small"))
-      list.setCellFactory(_ => new ListCell[(String, String)]:
-        override protected def updateItem(item: (String, String), empty: Boolean): Unit =
-          super.updateItem(item, empty)
-          setText(if empty || item == null then null else item._2.linesIterator.nextOption().getOrElse(""))
-          setTooltip(if empty || item == null then null else Tooltip(item._2)))
-      def choose(): Unit = Option(list.getSelectionModel.getSelectedItem).foreach((row, _) => fire(id, Some(JsonPrimitive(row))))
+      list.setCellFactory(_ =>
+        new ListCell[(String, String)]:
+          override protected def updateItem(item: (String, String), empty: Boolean): Unit =
+            super.updateItem(item, empty)
+            setText(if empty || item == null then null else item._2.linesIterator.nextOption().getOrElse(""))
+            setTooltip(if empty || item == null then null else Tooltip(item._2))
+      )
+      def choose(): Unit =
+        Option(list.getSelectionModel.getSelectedItem).foreach((row, _) => fire(id, Some(JsonPrimitive(row))))
       list.setOnMouseClicked(_ => choose())
       list.addEventHandler(KeyEvent.KEY_PRESSED, e => if e.getCode == KeyCode.ENTER then choose())
       list
@@ -182,7 +209,9 @@ final class PluginPanelView(event: (String, Option[JsonPrimitive], JsonObject) =
       val table = TableView[Vector[String]]()
       columns.zipWithIndex.foreach { (name, index) =>
         val column = TableColumn[Vector[String], String](name)
-        column.setCellValueFactory(cell => javafx.beans.property.ReadOnlyStringWrapper(cell.getValue.applyOrElse(index, _ => "")))
+        column.setCellValueFactory(cell =>
+          javafx.beans.property.ReadOnlyStringWrapper(cell.getValue.applyOrElse(index, _ => ""))
+        )
         table.getColumns.add(column)
       }
       table.getItems.setAll(rows*)

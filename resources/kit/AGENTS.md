@@ -87,10 +87,10 @@ for line in sys.stdin:
 
 ## Full access plugins
 
-`plugin.json` has `"jar": "plugin.jar"` and `"class": "example.MyPlugin"`. Put the sources in `src`, in folders that follow the package: `src/example/MyPlugin.java`. Do not make the jar: aivrelon builds it with Java 25 when the plugin is installed. Only the Java standard library, JavaFX (base, graphics, controls), RichTextFX and `aivrelon.plugin` are there; other libraries cannot be used.
+`plugin.json` has `"jar": "plugin.jar"`, `"class": "example.MyPlugin"` and `"thread": "background"`. Put the sources in `src`, in folders that follow the package: `src/example/MyPlugin.java`. Do not make the jar: aivrelon builds it with Java 25 when the plugin is installed. Only the Java standard library, JavaFX (base, graphics, controls), RichTextFX and `aivrelon.plugin` are there; other libraries cannot be used.
 
 - The class is public, has a public constructor without parameters and implements `aivrelon.plugin.Plugin`: `void start(PluginContext context)` and, if needed, `void stop()`.
-- `start`, events and buttons run on the JavaFX thread. Never sleep, wait or work long there: use a thread and return with `Platform.runLater`.
+- Always write `"thread": "background"`: `start`, `stop`, events and buttons then run on the plugin's own thread, one after another, and the window never waits. The methods of `context` go to the window thread by themselves; change your own parts of the window (labels of your panel, `root()`, `editor()`) only inside `context.ui(() -> ...)`. The answer of `ask` comes on the plugin's thread.
 - Add everything through `context`: then aivrelon removes it by itself. Undo in `stop()` whatever you changed directly through `root()`, `stage()` or `editor()`, exactly to what it was before.
 - Never set a property that is bound (`isBound()`), never remove parts of aivrelon from the window: hide them with `setVisible` and `setManaged`. A `lookup` may find nothing.
 - Use colours of the theme in styles: `-forge-text`, `-forge-text-soft`, `-forge-muted`, `-forge-accent`, `-forge-control`, `-forge-border`, `-forge-danger`. Useful style classes: `side-view`, `card`, `row-title`, `muted`, `primary-button`, `chip-button`.
@@ -99,6 +99,7 @@ for line in sys.stdin:
 
 ```java
 public interface PluginContext {
+    void ui(Runnable work);                         // your own changes of the window, on its thread; waits for them
     // Each of these returns a Runnable that removes it again.
     Runnable addPanel(String id, String title, Node content);
     Runnable showInEditor(Node content);            // covers the code editor
@@ -202,6 +203,7 @@ The last line is `OK` when everything works. `PROBLEM` lines say what to fix. If
 | `icon` | text |  | Picture for the buttons, PNG or JPG in the plugin folder. |
 | `jar` | text |  | Full access: the jar with the plugin. With Java files in "src" aivrelon builds it by itself. |
 | `class` | text |  | Full access: the class that implements aivrelon.plugin.Plugin, for example "example.MyPlugin". |
+| `thread` | one of `window`, `background` |  | Full access: "background" runs the code of the plugin on a thread of its own, so the window never waits for it; what it asks of the window runs on the window's thread. "window", as before, runs it on the thread of the window. |
 | `source` | object |  | Where the plugin comes from, to install it from a repository. |
 
 ### Commands

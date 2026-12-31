@@ -12,30 +12,35 @@ final class Journal(name: String, sent: Int, now: () => Long = () => System.curr
   private var characters = 0L
   private val pending = Vector(new StringBuilder, new StringBuilder)
   private val answer = new StringBuilder
-  private var named = 0
-  private val lines = mutable.Queue(f"Sent $sent%,d characters to $name. Waiting for the answer.")
+  /** Everything before this place of the answer was looked at. */
+  private var looked = 0
+  private val start = "=== FILE: (.+?) ===".r
+  private val lines = mutable.Queue(f"$sent%,d characters go to $name. Waiting for the answer.")
 
   private def say(line: String): Unit = lines.enqueue(line.take(300))
   if name == "Kimi" then say("Kimi sends its answer in one piece, so nothing is received until it has finished.")
 
-  def heard(chunk: String, error: Boolean): Unit = synchronized {
-    last = now()
-    val buffer = pending(if error then 1 else 0)
-    buffer ++= chunk
-    var end = buffer.indexOf("\n")
-    while end >= 0 do
-      line(buffer.substring(0, end).trim, error)
-      buffer.delete(0, end + 1)
-      end = buffer.indexOf("\n")
-  }
+  /** Every stream has one thread. JSON is read outside of the lock, because the window waits for it. */
+  def heard(chunk: String, error: Boolean): Unit =
+    val whole = synchronized {
+      last = now()
+      val buffer = pending(if error then 1 else 0)
+      buffer ++= chunk
+      // What waits has no end of a line, so only the new part is looked at.
+      if chunk.indexOf('\n') < 0 then Vector.empty
+      else
+        val end = buffer.lastIndexOf("\n")
+        val text = buffer.substring(0, end)
+        buffer.delete(0, end + 1)
+        text.split("\n", -1).toVector.map(_.trim)
+    }
+    // Claude and Kimi speak JSON, one step per line; Codex speaks plain text.
+    val read = whole.map(text => text -> Option.when(text.startsWith("{"))(Try(JsonParser.parseString(text).getAsJsonObject).toOption).flatten)
+    if read.nonEmpty then synchronized(read.foreach((text, json) => json.fold(line(text, error))(step)))
 
   private def line(text: String, error: Boolean): Unit =
-    // Claude and Kimi speak JSON, one step per line; Codex speaks plain text.
-    Option.when(text.startsWith("{"))(Try(JsonParser.parseString(text).getAsJsonObject).toOption).flatten match
-      case Some(json) => step(json)
-      case None =>
-        if text.startsWith("ERROR") || text.toLowerCase.startsWith("warning") then say(text)
-        else if !error then words(text + "\n")
+    if text.startsWith("ERROR") || text.toLowerCase.startsWith("warning") then say(text)
+    else if !error then words(text + "\n")
 
   private def step(json: JsonObject): Unit =
     def text(of: JsonObject, key: String) = Try(of.get(key).getAsString).toOption
@@ -49,9 +54,15 @@ final class Journal(name: String, sent: Int, now: () => Long = () => System.curr
   private def words(more: String): Unit =
     characters += more.length
     if answer.length < 4 * 1024 * 1024 then answer ++= more
-    val files = "=== FILE: (.+?) ===".r.findAllMatchIn(answer).map(_.group(1)).toVector
-    files.drop(named).foreach(file => say("Writing " + file))
-    named = files.size
+    // Only what is new: the window waits for the same lock, and an answer may be megabytes long.
+    val fresh = answer.substring(looked)
+    var end = 0
+    start.findAllMatchIn(fresh).foreach { found =>
+      say("Writing " + found.group(1))
+      end = found.end
+    }
+    // A name is short, so in a line without an end only its last part can still become one.
+    looked += end.max(fresh.lastIndexOf('\n') + 1).max(fresh.length - 300)
 
   private def time(millis: Long): String = f"${millis / 60000}%d:${millis / 1000 % 60}%02d"
 

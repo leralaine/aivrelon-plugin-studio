@@ -10,6 +10,7 @@ examples/todo-list/main.py
 examples/todo-list/plugin.json
 examples/vulnerabilities/plugin.json
 examples/vulnerabilities/src/vulnerabilities/Cargo.java
+examples/vulnerabilities/src/vulnerabilities/Dotnet.java
 examples/vulnerabilities/src/vulnerabilities/Ecosystem.java
 examples/vulnerabilities/src/vulnerabilities/Engine.java
 examples/vulnerabilities/src/vulnerabilities/Go.java
