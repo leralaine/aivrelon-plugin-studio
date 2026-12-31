@@ -1141,6 +1141,11 @@ class WindowTest extends munit.FunSuite:
     meanwhile = () => { Files.writeString(space.folder.resolve("a.txt"), "one\r\ntwo\r\n"); () }
     press("What is sent…")
     waitFor("it is refused")(says("nothing was saved and nothing was sent"))
+    // The window looks at the files every few seconds: what it finds does not take the place of that.
+    waitFor("both are said")(texts.exists(text => text.contains("nothing was sent") && text.contains("Another program changed a.txt too")))
+    on(field.appendText("."))
+    Thread.sleep(7000)
+    assert(on(texts.exists(_.contains("nothing was sent"))))
     assertEquals(Files.readString(space.folder.resolve("a.txt")), "one\r\ntwo\r\n")
     assertEquals(asked.size, 1, asked.toString)
     assertEquals(on(editor.getText), "one\ntwo\nthree\n")

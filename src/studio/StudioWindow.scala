@@ -896,7 +896,18 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       // One that is not shown stays as it was remembered: nobody has seen the new one either.
       opened.filterNot(name => if unshown.nonEmpty then open.state(name).exists(_.isInstanceOf[FileState.Hidden]) else Saving.same(open.bytes(name), loaded)).foreach(changedOutside)
   private def changedOutside(name: String): Unit =
-    if edited then say(s"Another program changed $name too. Studio asks before it saves your version.") else openFile(name)
+    if !edited then openFile(name)
+    else
+      val theirs = project.flatMap(_.bytes(name))
+      if !told.exists((mine, last) => mine == loaded && Saving.same(last, theirs)) then
+        told = Some((loaded, theirs))
+        val found = s"Another program changed $name too. Studio asks before it saves your version."
+        // Why nothing was sent is still what the person has to know.
+        say(if refused.nonEmpty && status.getText == refused then s"$refused $found" else found)
+  /** The edit and the version of another program that the person knows of: each is told once. */
+  private var told = Option.empty[(Option[Array[Byte]], Option[Array[Byte]])]
+  /** The last reason why a shown request was not sent. */
+  private var refused = ""
 
   // Check, try, pack
 
@@ -971,7 +982,11 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     /** Only the words about what really happened: an edit may be on the disk by now. */
     def unsent(): Unit = say(if opened != here then s"Your text is in ${opened.getOrElse("")}. Nothing was sent. Open “$link” again."
       else s"Your edit was saved. Nothing was sent, because the files changed at that moment. Open “$link” again.")
-    def again(): Unit = say(s"Something changed meanwhile, so nothing was saved and nothing was sent. Open “$link” again.")
+    def again(): Unit =
+      refused = s"Something changed meanwhile, so nothing was saved and nothing was sent. Open “$link” again."
+      // What changed is said after it, also when it was said before.
+      told = None
+      say(refused)
     say("Putting the request together…")
     prepare(text, project, None, report, typed) {
       case Left(reason) => say(reason)
