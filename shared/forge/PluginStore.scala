@@ -441,6 +441,12 @@ final class PluginStore(
     finally Problems.ignore("A copy that is not needed any more is deleted after a day")(discard(plugin))
   }
 
+  /** Something newer came from the same folder already. */
+  def late(plugin: PreparedPlugin, turn: Long): Boolean = synchronized {
+    installed.get(plugin.manifest.id).exists((from, number) => from == plugin.origin && number > plugin.number) ||
+    turn > 0 && last(turns, plugin.manifest.id, plugin.origin).exists(_ > turn)
+  }
+
   /** Installs a new version without a question if that is still allowed at this very moment: nothing can come between
     * the last look and the installation. `Ask`: the copy waits for the user's answer. `turn` is the number of the
     * request: one that is older than what another aivrelon has installed from the same folder comes too late.
@@ -454,11 +460,7 @@ final class PluginStore(
       discard(plugin)
       QuietUpdate.Withdrawn
     // Before the question: a copy that is older than what came from the same folder is nothing to ask about.
-    else if installed.get(plugin.manifest.id).exists((from, number) =>
-        from == plugin.origin && number > plugin.number
-      ) ||
-      turn > 0 && last(turns, plugin.manifest.id, plugin.origin).exists(_ > turn)
-    then
+    else if late(plugin, turn) then
       discard(plugin)
       QuietUpdate.Superseded
     else if !quiet(plugin) then QuietUpdate.Ask
@@ -568,14 +570,30 @@ final class PluginStore(
     same(plugin)
     turn(plugin.folder, on)
   }
+
+  /** Which installation there is now: a question about it is about no other one. */
+  def installation(id: String): Option[String] = generation(id)
+
+  /** Fails when another version was installed since `plugin` was prepared, before anything of the new one is stopped.
+    * `install` looks again.
+    */
+  def still(plugin: PreparedPlugin): Unit = still(plugin, plugin.over)
+
+  /** The same for a question that was put before the copy was made. */
+  def still(plugin: PreparedPlugin, over: Option[String]): Unit =
+    if plugin.over != over || generation(plugin.manifest.id) != over then
+      fail("Another version was installed while the question was open. Try again.")
+  def still(plugin: InstalledPlugin): Unit = same(plugin)
   private def same(plugin: InstalledPlugin): Unit =
     if generation(plugin.folder) != plugin.seen.generation then
       fail("Another version was installed meanwhile. Look at it again.")
 
-  /** The user does not want what the versions before left aside. */
-  def clearSpared(plugin: InstalledPlugin): Unit = locked {
+  /** The user does not want what the versions before left aside. `shown` are the files of the question. */
+  def clearSpared(plugin: InstalledPlugin, shown: Map[String, String]): Unit = locked {
     require(plugin.dir.getParent == root, "Not a plugin folder")
     same(plugin)
+    if PluginFiles.sparedNow(plugin.dir) != shown then
+      fail("The old files have changed since the question. Look at them again.")
     val place = plugin.dir.resolve(PluginFiles.aside)
     if Files.isDirectory(place, LinkOption.NOFOLLOW_LINKS) then delete(place)
   }

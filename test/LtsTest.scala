@@ -344,6 +344,16 @@ class LtsTest extends munit.FunSuite:
     Files.writeString(space.folder.resolve("main.py"), "open('AGENTS.md')")
     assert(space.leftOut.exists(_.contains("AGENTS.md")) && !space.leftOut.exists(_.contains("CLAUDE.md")))
     Files.delete(space.folder.resolve("main.py"))
+    // plugin.json may name them too: its line for the editor does not count.
+    val manifest = Files.readString(space.folder.resolve("plugin.json"))
+    assert(manifest.contains("plugin.schema.json"), manifest)
+    Files.writeString(space.folder.resolve("plugin.json"), manifest.replaceFirst("\"name\"", "\"about\": \"CLAUDE.md\", \"name\""))
+    assert(space.leftOut.exists(names => names.contains("CLAUDE.md") && !names.contains("plugin.schema.json")), space.leftOut)
+    Files.writeString(space.folder.resolve("plugin.json"), manifest)
+    // So does a file that Studio does not show, also when the name lies across two pieces of it.
+    Files.write(space.folder.resolve("large.bin"), Array.fill[Byte](1024 * 1024 - 4)(-1) ++ "AGENTS.md".getBytes ++ Array.fill[Byte](10)(-1))
+    assert(space.leftOut.exists(_.contains("AGENTS.md")))
+    Files.delete(space.folder.resolve("large.bin"))
     // What aivrelon installs is also what is watched.
     val before = space.look(true)
     Files.writeString(Files.createDirectories(space.folder.resolve("__pycache__")).resolve("a.pyc"), "x")
@@ -509,13 +519,35 @@ class LtsTest extends munit.FunSuite:
     val drafts = Drafts(dir.resolve(".drafts"))
     assertEquals(drafts.read("idea"), "")
     val long = "слово " * 20000
-    assert(drafts.write("idea", long))
+    assert(drafts.keep("idea", long))
     assertEquals(drafts.read("idea"), long)
-    assert(drafts.write("idea", " "))
+    assert(drafts.keep("idea", " "))
     assertEquals(drafts.read("idea"), "")
     assertEquals(Drafts.join("first", "second"), "first\n\nsecond")
     assertEquals(Drafts.join("first", " "), "first")
     assertEquals(Drafts.join("first", "first"), "first")
+    assertEquals(Drafts.join("first", "first and more"), "first and more")
+    assertEquals(Drafts.join("fix", "prefix"), "fix\n\nprefix")
+  }
+  root.test("P3-01: a window keeps the words that another one wrote") { dir =>
+    val (a, b) = (Drafts(dir.resolve(".drafts")), Drafts(dir.resolve(".drafts")))
+    assertEquals(Vector(a, b).map(_.open("x")), Vector("", ""))
+    assert(a.keep("x", "of a"))
+    // Nobody touched the field of this window.
+    assert(b.keep("x", ""))
+    assertEquals(a.read("x"), "of a")
+    // Both wrote: nothing is lost, and nothing is there twice when the window goes on.
+    assert(b.keep("x", "of b"))
+    assertEquals(a.read("x"), "of a\n\nof b")
+    assert(b.keep("x", "of b, longer"))
+    assertEquals(a.read("x"), "of a\n\nof b, longer")
+    // The words of this window were sent, those of the other one were not.
+    assert(b.keep("x", ""))
+    assertEquals(a.read("x"), "of a")
+    // Who saw everything may take everything away.
+    assertEquals(b.open("x"), "of a")
+    assert(b.keep("x", ""))
+    assertEquals(a.read("x"), "")
   }
   root.test("P1-02: one place under two spellings is refused before anything is written") { dir =>
     val space = Workspace.create(dir, "a")(Kit.addStarter)

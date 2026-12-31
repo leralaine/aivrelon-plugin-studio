@@ -64,6 +64,13 @@ object PluginDelivery:
     } ++ manifest.main.map(main => PluginStart("main", manifest.runtime :+ main)) ++
       manifest.entryClass.map(name => PluginStart("class", Vector(name) ++ manifest.jar))).distinct
 
+  /** An older catalog does not say what a plugin starts, and this one starts something that the installed one does not:
+    * nobody has agreed to that yet, whatever the question before the download said.
+    */
+  def unsaid(entry: CatalogEntry, manifest: PluginManifest, installed: Option[PluginManifest]): Boolean =
+    val known = installed.toVector.flatMap(starts)
+    entry.starts.isEmpty && starts(manifest).exists(!known.contains(_))
+
   /** The programs the commands of a plugin start, as the user will see them. */
   def runs(manifest: PluginManifest): Vector[String] =
     manifest.commands.collect { case PluginCommand(_, _, _, _, PluginAction.Run(command)) => command.mkString(" ") }

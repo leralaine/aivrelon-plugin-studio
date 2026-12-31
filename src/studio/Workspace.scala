@@ -112,8 +112,8 @@ final class Workspace(val folder: Path):
         // One more than the limit tells that there are more.
         if found.size > limit then FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
       override def visitFileFailed(file: Path, error: java.io.IOException): FileVisitResult =
-        // One that is gone by now is not missed.
-        if Files.exists(file, LinkOption.NOFOLLOW_LINKS) then readable = false
+        // One that is surely gone by now is not missed. Where nobody may look, nobody knows.
+        if !Files.notExists(file, LinkOption.NOFOLLOW_LINKS) then readable = false
         FileVisitResult.CONTINUE)
     (found.take(limit).toVector, readable && found.size <= limit)
 
@@ -213,17 +213,21 @@ final class Workspace(val folder: Path):
     Look(now, inside.flatMap(_.toOption), inside.flatMap(_.left.toOption))
 
   /** What aivrelon takes with Try and a package leaves out: a plugin that reads such a file works here and not for others.
-    * The rules and what Studio notes for itself count only when a file of the plugin speaks of them; plugin.json names the
-    * schema for the editor alone. Left: not every file
-    * could be looked at.
+    * The rules and what Studio notes for itself count only when a file of the plugin speaks of them, plugin.json too. Left:
+    * not every file could be looked at.
     */
   def leftOut: Either[String, Vector[String]] =
     val (found, whole) = walk(maxStamped, unwatched)
     if !whole then Left(s"Studio cannot say what a package would leave out: the folder has more than $maxStamped files, or some of them cannot be read.")
     else
       val (ours, others) = found.map(_._1).partition(name => Kit.rules(name) || name == Porting.origin)
-      lazy val texts = files.filterNot(name => Kit.rules(name) || name == PluginManifest.fileName).flatMap(read(_).toOption)
-      Right((others.filter(_.split('/').exists(hidden)) ++ ours.filter(name => texts.exists(_.contains(name)))).sorted)
+      val apart = others.filter(_.split('/').exists(hidden))
+      // Every file that a package takes is searched, whatever it is and however large.
+      val inside = found.map(_._1).filterNot(name => Kit.rules(name) || name == Porting.origin || apart.contains(name))
+      Try(inside.flatMap { name =>
+        try Workspace.named(folder.resolve(name), ours, name == PluginManifest.fileName)
+        catch case error: java.io.IOException => throw IllegalStateException(s"Studio cannot say what a package would leave out: \"$name\" cannot be read. ${forge.InBackground.message(error)}")
+      }.toSet).toEither.left.map(forge.InBackground.message).map(named => (apart ++ ours.filter(named)).sorted)
 
   /** One .aivplugin file without the rules and hidden files. It is installed once for practice, so a bad package never leaves Studio.
     * `agreed` is what the person knows to be left out.
@@ -293,6 +297,23 @@ object Workspace:
   private val beside = ".aivrelon-studio-"
 
   /** The state of all files. Two of them are equal only when nothing was saved in between. */
+  /** Which of these names stand in this file. plugin.json names the schema for the editor, and that does not count. */
+  private def named(file: Path, names: Vector[String], manifest: Boolean): Vector[String] =
+    // One sign for every byte, so a file of any kind can be searched.
+    val plain = java.nio.charset.StandardCharsets.ISO_8859_1
+    val wanted = names.map(name => name -> String(name.getBytes("UTF-8"), plain))
+    if names.isEmpty then Vector.empty
+    else if manifest then
+      val text = String(Files.readAllBytes(file), plain).replaceAll("\"\\$schema\"\\s*:\\s*\"[^\"]*\"", "")
+      wanted.filter((_, bytes) => text.contains(bytes)).map(_._1)
+    else
+      val longest = wanted.map(_._2.length).max
+      Using.resource(Files.newInputStream(file)) { in =>
+        // The end of one piece goes along with the next: a name may lie across both.
+        Iterator.continually(in.readNBytes(1024 * 1024)).takeWhile(_.nonEmpty).map(String(_, plain))
+          .scanLeft("")((before, piece) => before.takeRight(longest) + piece)
+          .foldLeft(Set.empty[String])((all, text) => all ++ wanted.filter((_, bytes) => text.contains(bytes)).map(_._1)).toVector
+      }
   type Stamp = Vector[(String, Long, FileTime, String)]
   private val endless = ("", -1L, FileTime.fromMillis(0), "")
   /** The files as they were at one moment; without `digest` nobody read them. */

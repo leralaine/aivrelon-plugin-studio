@@ -988,6 +988,9 @@ class WindowTest extends munit.FunSuite:
     waitFor("it is taken back")(requests.withdrawn(sent) && !Files.exists(notes.resolve("a")))
     assert(first.mayAsk(folder) && !first.unsettled(folder))
     on(first.close())
+    // As if its program had ended too: the next one waits for the answer in its place.
+    val left = scala.util.Using.resource(Files.list(notes))(_.iterator().asScala.toVector).find(_.getFileName.toString.startsWith("asked-")).get
+    Files.writeString(left, ("999999999 long ago" +: Files.readString(left).split("\n", -1).toVector.tail).mkString("\n"))
     val second = start()
     waitFor("it is still known")(second.mayAsk(folder))
     requests.answer(sent, TryOutcome.Installed)
@@ -1068,13 +1071,14 @@ class WindowTest extends munit.FunSuite:
     on(button("New plugin").get.fire())
     val source = temp.resolve("jetbrains")
     PortSamples.outline(source)
+    Files.createDirectories(source.resolve("core"))
     def words(pane: Node) = nodes(pane).collectFirst { case one: TextArea if one.getAccessibleText == "What matters to you" => one }
     def pane = Window.getWindows.asScala.collectFirst { case one: Stage if one.isShowing && one.getScene.getRoot.isInstanceOf[DialogPane] => one.getScene.getRoot.asInstanceOf[DialogPane] }.get
     var seen = ""
     var default = true
     meanwhile = () => if asked.last.contains("will go to") then
       default = pane.getButtonTypes.asScala.filter(_.getText == "Port with AI").exists(pane.lookupButton(_).asInstanceOf[Button].isDefaultButton)
-      words(pane).foreach(_.setText("Only the list"))
+      words(pane).foreach(_.setText("+core\n+ Only the list"))
     replies.add("Port with AI")
     on(window.portFrom(source))
     assert(heard.poll(30, TimeUnit.SECONDS).contains("Only the list"))
@@ -1083,7 +1087,7 @@ class WindowTest extends munit.FunSuite:
     waitFor("the failure says it")(asked.exists(text => text.contains("Nothing was ported") && text.contains("is kept")))
     meanwhile = () => words(pane).foreach(area => seen = area.getText)
     on(window.portFrom(source))
-    waitFor("the words are back")(seen == "Only the list")
+    waitFor("the words are back, whatever sign they begin with")(seen == "+core\n+ Only the list")
   }
 
   test("The buttons of the AI settings are there however long the names are") {
@@ -1299,4 +1303,117 @@ class WindowTest extends munit.FunSuite:
     val status = on(all.collectFirst { case one: Label if one.getAccessibleHelp == "Enter shows the whole text" => one }.get)
     on(Platform.runLater(() => status.fireEvent(javafx.scene.input.KeyEvent(javafx.scene.input.KeyEvent.KEY_PRESSED, "", "", javafx.scene.input.KeyCode.ENTER, false, false, false, false))))
     waitFor("the whole text is shown")(asked.exists(_.contains("What Studio says")))
+  }
+
+  test("Mistakes in plugin.json only pause the updates") {
+    val space = opened("pause")(folder => { Files.writeString(folder.resolve("plugin.json"), simple); () })
+    press("Try in aivrelon")
+    waitFor("it is sent")(request("one").nonEmpty)
+    val first = taken().head
+    // Another Studio with the same folder knows that aivrelon may be asking now.
+    val other = on(Updates(requests, home.resolve(".tries"), _ => (), () => ()))
+    waitFor("the open question is known there")(other.mayAsk(space.folder) && other.elsewhere(space.folder))
+    requests.answer(first, TryOutcome.Installed)
+    waitFor("the answer is told")(says("aivrelon installed this plugin from your folder"))
+    assert(!other.mayAsk(space.folder))
+    on(other.close())
+    Files.writeString(space.folder.resolve("plugin.json"), "{")
+    waitFor("the pause is told")(says("until plugin.json is right again"))
+    assert(on(visible("Stop updating")))
+    Files.writeString(space.folder.resolve("plugin.json"), simple.replace("1.0.0", "1.1.0"))
+    waitFor("the right one is sent")(request("one").nonEmpty)
+    // An answer that says why nothing was installed.
+    requests.answer(taken().head, TryOutcome.Expired)
+    waitFor("it is told")(says("more than ten minutes"))
+    press("Stop updating")
+  }
+
+  test("A request that came back is not an earlier request too") {
+    opened("twice")(folder => { Files.writeString(folder.resolve("plugin.json"), simple); () })
+    ask("Make it work")
+    answers.put("Here.\n" + file("a.txt", "x"))
+    waitFor("the words are back")(asked.nonEmpty && field.getText == "Make it work")
+    waitFor("it can be sent again")(button("Send").exists(!_.isDisabled))
+    val prompt = ask("Make it work")
+    assert(!prompt.contains("EARLIER REQUESTS"), prompt.takeRight(400))
+    replies.add("Save only")
+    answers.put("Here.\n" + file("a.txt", "x"))
+    waitFor("it is saved")(asked.size == 2 && !visible("Stop the AI"))
+    val next = ask("And now blue")
+    assertEquals(next.split("Make it work", -1).length, 2, "one that was done is an earlier request")
+    answers.put("Done.")
+    waitFor("it is over")(says("Done."))
+  }
+
+  test("Mistakes belong to the files that have them") {
+    val space = opened("right")(folder => { Files.writeString(folder.resolve("plugin.json"), simple); () })
+    // It was wrong when the person pressed Try and is right by now.
+    on(window.showMistakes(space))
+    waitFor("the change is told")(says("it was changed at that moment"))
+    assert(!on(visible("Fix with AI")))
+  }
+
+  test("Pack asks once, however often it is pressed") {
+    opened("packed") { folder =>
+      Files.writeString(folder.resolve("plugin.json"), simple)
+      Files.writeString(folder.resolve(".config"), "x"); ()
+    }
+    on { val pack = button("Pack…").get; pack.fire(); pack.fire(); pack.fire() }
+    waitFor("it asks")(asked.nonEmpty)
+    Thread.sleep(700)
+    assertEquals(asked.count(_.contains("Pack without these files?")), 1, asked)
+  }
+
+  test("The settings of an AI that another Studio changed meanwhile are not undone") {
+    val before = Ai.load(prefs)
+    val url = before.head.base
+    holding = true
+    var inside = Vector.empty[Node]
+    meanwhile = () => if inside.isEmpty then
+      inside = nodes(Window.getWindows.asScala.collectFirst { case one: Stage if one.isShowing && one.getTitle.endsWith("Your own AI") => one }.get.getScene.getRoot)
+    def model = inside.collectFirst { case one: ComboBox[?] if one.getAccessibleText == "Model" => one.asInstanceOf[ComboBox[String]] }.get.getEditor
+    def said(part: String) = inside.exists { case one: Label => one.getText.contains(part); case _ => false }
+    def save() = on(Platform.runLater(() => inside.collectFirst { case one: Button if one.getText == "Save and use" => one }.get.fire()))
+    try
+      on(all.collectFirst { case one: Button if one.getAccessibleText == "Add or change your own AI" => one }.get.fire())
+      waitFor("it is open")(inside.nonEmpty)
+      val newer = Ai.Server("Test AI", "http://127.0.0.1:9/v1", "m")
+      Ai.save(prefs, Vector(newer))
+      on(model.setText("mine"))
+      save()
+      waitFor("the change is told")(said("has changed Test AI meanwhile"))
+      assertEquals(Ai.load(prefs), Vector(newer))
+      assertEquals(on(model.getText), "mine")
+      // Now the person knows it.
+      save()
+      waitFor("it is saved")(Ai.load(prefs) == Vector(Ai.Server("Test AI", url, "mine")))
+    finally
+      on(Window.getWindows.asScala.collect { case one: Stage if one.getTitle.endsWith("Your own AI") => one }.toVector.foreach(_.hide()))
+      Ai.save(prefs, before)
+  }
+
+  test("An idea is kept when Studio closes before its answer was looked at") {
+    val place = Files.createDirectories(temp.resolve("second"))
+    var other: StudioWindow = null
+    var shown: Stage = null
+    on {
+      shown = Stage()
+      shown.setOpacity(0)
+      holding = true
+      other = StudioWindow(shown, place, requests, prefs, (_, _) => ())
+      other.show()
+    }
+    def idea = nodes(shown.getScene.getRoot).collectFirst { case one: TextArea if one.getAccessibleText == "Your idea" => one }.get
+    on {
+      idea.setText("A clock")
+      nodes(shown.getScene.getRoot).collectFirst { case one: Button if one.getText == "Create with AI" => one }.get.fire()
+    }
+    assert(heard.poll(30, TimeUnit.SECONDS).contains("A clock"))
+    on {
+      idea.setText("A calendar")
+      other.close()
+      shown.hide()
+    }
+    answers.put("")
+    assertEquals(Drafts(place.resolve(".drafts")).read("idea"), "A clock\n\nA calendar")
   }

@@ -35,11 +35,14 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
   /** The folder whose new versions go to aivrelon by themselves. */
   def follows: Option[Path] = trying.filter(_.follows).map(_.folder)
   /** Another Studio that runs now sends new versions of this folder. */
-  def elsewhere(folder: Path): Boolean = Try(listed.exists(note => parse(note).exists(found =>
+  def elsewhere(folder: Path): Boolean = Try(listed.filterNot(question).exists(note => parse(note).exists(found =>
     found.updates && PluginWriting.living(found.owner) && one(found.folder, folder) && !trying.exists(_.note == note)))).getOrElse(false)
   /** aivrelon could not be told yet that nothing of this folder is wanted any more. */
   def unsettled(folder: Path): Boolean = doubts.exists(_.folder.forall(one(_, folder))) || leaving.asScala.exists(trial => one(trial.folder, folder))
-  def mayAsk(folder: Path): Boolean = unanswered.values.asScala.exists((place, _) => one(place, folder))
+  /** Whichever Studio sent it: one that runs now says so in its reminder. */
+  def mayAsk(folder: Path): Boolean = unanswered.values.asScala.exists((place, _) => one(place, folder)) ||
+    Try(listed.filter(question).exists(note => parse(note).exists(found => !stale(found.request) && one(found.folder, folder)))).getOrElse(false)
+  private def question(note: Path): Boolean = note.getFileName.toString.startsWith(asking)
 
   /** Answers that were read. One thread reads them while another may just be writing the question down. */
   private val had = ConcurrentHashMap.newKeySet[TryRequest]()
@@ -51,14 +54,18 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
   /** The next Studio has to know about this question too. */
   private def keep(request: TryRequest, folder: Path): Unit = synchronized {
     if !had.contains(request) then
-      write(reminder(request), "asked", request, folder)
+      write(reminder(request), PluginWriting.here, request, folder)
       unanswered.put(request, (folder, true)): Unit
   }
   private def forgotten(request: TryRequest): Unit =
     unanswered.remove(request)
     Try(Files.deleteIfExists(reminder(request))): Unit
   /** Looks for answers to all requests but the last one of the trial that goes on. */
-  private def answers(): Unit = unanswered.asScala.toVector.foreach { case (request, (_, noted)) =>
+  private def answers(): Unit =
+    // A Studio that has ended since waits for its answers no more, so this one does.
+    Try(listed).getOrElse(Vector.empty).filter(question).flatMap(parse).filter(known => !stale(known.request) && !PluginWriting.living(known.owner))
+      .foreach(known => unanswered.putIfAbsent(known.request, (known.folder, true)))
+    unanswered.asScala.toVector.foreach { case (request, (_, noted)) =>
     if !trying.exists(_.last.contains(request)) && (stale(request) || read(request).nonEmpty || noted && Files.notExists(reminder(request))) then forgotten(request)
   }
   /** aivrelon has forgotten a request of that age. */
@@ -73,13 +80,14 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
     }
   }
   /** Another Studio took this trial back: it saves in the same folder and wants nothing to start. */
-  private def ended(trial: Trial): Boolean = trial.last.nonEmpty && !trial.over && (requests.stopped(trial.name) || Files.notExists(trial.note))
+  private def ended(trial: Trial): Boolean = trial.noted && !trial.over && (requests.stopped(trial.name) || Files.notExists(trial.note))
   private def deliver(trial: Trial, id: String): Unit = alone {
     if ended(trial) then throw Ended()
     // aivrelon may be asking about an earlier version while the next one is on its way.
     trial.last.filter(unanswered.containsKey).foreach(old => if requests.waiting(old) then forgotten(old) else keep(old, trial.folder))
     trial.send(requests, id)
-    trial.last.foreach(unanswered.put(_, (trial.folder, false)))
+    // Written down at once, so another Studio with this folder knows about the question too.
+    trial.last.foreach(made => Try(keep(made, trial.folder)).failed.foreach(_ => unanswered.put(made, (trial.folder, false))))
   }
 
   /** `program` is the aivrelon that will be opened by `open`, in this `version`. `follows`: it is known to take updates,
@@ -110,18 +118,19 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
     * arrives the same trial may have sent another version.
     */
   def question: () => Option[Heard] =
-    val asked = for trial <- trying if !trial.sending; request <- trial.last yield (trial, request)
+    // Without a request too: plugin.json had mistakes, and the next version goes when it is right again.
+    val asked = for trial <- trying if !trial.sending yield (trial, trial.last)
     () =>
       answers()
-      asked.map((trial, request) => Heard(trial, request, read(request), trial.route.exists(route => requests.speaks(route.to.program)), ended(trial)))
+      asked.map((trial, request) => Heard(trial, request, request.flatMap(read), trial.route.exists(route => requests.speaks(route.to.program)), ended(trial)))
 
   /** Back on the thread of the window, with the files as they are now. */
   def heard(answer: Option[Heard], now: Workspace.Look): Unit = if !closed then
     if !leaving.isEmpty || doubts.nonEmpty then post.execute(() => { takeBack(); () })
     for found <- answer; trial <- trying if (found.trial eq trial) && !trial.sending do
       val newer = trial.sent.differs(now)
-      if trial.last.contains(found.request) then found.outcome.foreach(hear(trial, _, newer))
-      if trying.contains(trial) && found.ended && trial.last.contains(found.request) then stop(taken)
+      if trial.last == found.request then found.outcome.foreach(hear(trial, _, newer))
+      if trying.contains(trial) && found.ended && trial.last == found.request then stop(taken)
       if trying.contains(trial) && newer then
         if trial.follows then update(trial)
         else if !trial.warned then
@@ -169,6 +178,8 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
       case TryOutcome.Installed if newer => say("aivrelon installed this plugin. The files changed since they were sent, so they go there once more.")
       case TryOutcome.Installed => say(s"aivrelon installed this plugin from your folder. What you save next goes there too$blind.")
       case TryOutcome.Superseded => say("aivrelon did not need this version: a newer one was there first")
+      case TryOutcome.Withdrawn => say("aivrelon did not install this version, because the request had been taken back. Press Try to send it again.")
+      case TryOutcome.Expired => say("aivrelon found this version only after more than ten minutes, so it asked nobody and installed nothing. Press Try to send it again.")
       // An earlier version may be installed there, and it stays as it was.
       case TryOutcome.Declined => stop("aivrelon did not install this version: its question was answered with no. What was there before stays. Press Try to ask again.")
       case TryOutcome.Failed(reason) => say("aivrelon could not take this version: " + reason.linesIterator.nextOption().getOrElse(""))
@@ -184,7 +195,7 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
         if request.exists(requests.waiting) then
           say("aivrelon has not taken this version yet. Is it running?")
           left
-        else say("aivrelon took the plugin and has not answered yet. It may be asking you, or it is an older version that does not answer."))
+        else say("aivrelon has not answered yet. It may be asking you, or it is an older version that does not answer. If it shows no question, press Try again."))
     patience.play()
   }
 
@@ -231,10 +242,10 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
   private def remember(about: Option[Path]): Unit = doubts = Try(listed) match
     case Failure(error) => Vector(Doubt(None, s"The notes about earlier tries cannot be read: $notes. ${InBackground.message(error)}"))
     case Success(found) => found.flatMap { note =>
-      val question = note.getFileName.toString.startsWith(asking)
       parse(note) match
-        case Some(known) if question =>
-          if stale(known.request) then Try(Files.deleteIfExists(note)) else unanswered.putIfAbsent(known.request, (known.folder, true))
+        case Some(known) if question(note) =>
+          // The Studio that sent it and runs now waits for the answer itself.
+          if stale(known.request) then Try(Files.deleteIfExists(note)) else if !PluginWriting.living(known.owner) then unanswered.putIfAbsent(known.request, (known.folder, true))
           None
         case Some(known) =>
           val runs = PluginWriting.living(known.owner)
@@ -249,7 +260,7 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
         case None =>
           val old = Try(Files.getLastModifiedTime(note).toMillis < System.currentTimeMillis - day).getOrElse(false)
           if old then Try(Files.deleteIfExists(note))
-          Option.when(!old && !question)(Doubt(place(note),
+          Option.when(!old && !question(note))(Doubt(place(note),
             s"A note about an earlier Try cannot be read. Answer the questions about plugins in aivrelon, then delete it, or wait a day:\n$note"))
     }
 
@@ -271,7 +282,7 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
 
 object Updates:
   /** What one look found out. */
-  final class Heard(private[Updates] val trial: Trial, private[Updates] val request: TryRequest, private[Updates] val outcome: Option[TryOutcome], private[Updates] val speaks: Boolean,
+  final class Heard(private[Updates] val trial: Trial, private[Updates] val request: Option[TryRequest], private[Updates] val outcome: Option[TryOutcome], private[Updates] val speaks: Boolean,
                     /** Another Studio took it back. */ private[Updates] val ended: Boolean)
   /** The request was handed over, but aivrelon could not be opened. */
   final class NotOpened(cause: Throwable) extends Exception(InBackground.message(cause), cause)
@@ -311,6 +322,8 @@ object Updates:
     /** The person does not want it any more. */
     @volatile var over = false
     @volatile var last = Option.empty[TryRequest]
+    /** Its note was written, so without the note somebody else has taken it back. */
+    @volatile var noted = false
     /** One name for all versions of this trial, until something of it was taken back: that ends the name for good. */
     @volatile private[Updates] var name = PluginTry.route()
     /** The last version that aivrelon was given. */
@@ -328,6 +341,7 @@ object Updates:
       requests.request(next, folder, Option.when(way.follows)(way.to), name, made =>
         // Written down before aivrelon can see it: whatever happens to Studio, somebody can take it back.
         write(note, PluginWriting.here, made, folder)
+        noted = true
         last = Some(made))
     }
     def withdraw(requests: PluginTry): Unit = last.foreach { request =>

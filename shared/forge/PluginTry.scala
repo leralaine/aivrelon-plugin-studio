@@ -25,8 +25,14 @@ case class TryRequest(
 enum TryOutcome:
   case Installed, Declined
 
-  /** This one was not needed: a newer version of the same folder went first, or Plugin Studio took it back in time. */
+  /** This one was not needed: a newer version of the same folder went first. */
   case Superseded
+
+  /** Plugin Studio took it back in time. */
+  case Withdrawn
+
+  /** aivrelon found it only when it was too old, so nobody was asked. */
+  case Expired
   case Failed(reason: String)
 
 /** How Plugin Studio hands a plugin to aivrelon: a small file with the path of the plugin folder. aivrelon takes the
@@ -171,6 +177,8 @@ final class PluginTry(home: Path):
       case TryOutcome.Installed      => "installed"
       case TryOutcome.Declined       => "declined"
       case TryOutcome.Superseded     => "superseded"
+      case TryOutcome.Withdrawn      => "withdrawn"
+      case TryOutcome.Expired        => "expired"
       case TryOutcome.Failed(reason) => "failed\n" + reason.take(2000)
     forget(Instant.now())
     write(answered(request), words)
@@ -186,6 +194,8 @@ final class PluginTry(home: Path):
         case "installed" +: _  => Some(TryOutcome.Installed)
         case "declined" +: _   => Some(TryOutcome.Declined)
         case "superseded" +: _ => Some(TryOutcome.Superseded)
+        case "withdrawn" +: _  => Some(TryOutcome.Withdrawn)
+        case "expired" +: _    => Some(TryOutcome.Expired)
         case "failed" +: rest  => Some(TryOutcome.Failed(rest.mkString.trim))
         // A later aivrelon may answer with words that this Plugin Studio does not know.
         case word +: _ if word.trim.nonEmpty =>
@@ -206,7 +216,7 @@ final class PluginTry(home: Path):
 
   /** Folders to try, each once. `program` is the aivrelon that asks, in the version that runs: what is meant for
     * another one stays for that one, also when it was put in the place of this one meanwhile. Requests older than ten
-    * minutes are forgotten: nobody is waiting for them.
+    * minutes are not taken, and Plugin Studio is told so.
     */
   def take(now: Instant = Instant.now(), program: Option[PluginTry.Target] = None): Vector[TryRequest] =
     val mine = program.flatMap(target => Try("@" + speaker(target.program) + "@").toOption)
@@ -232,15 +242,21 @@ final class PluginTry(home: Path):
                 if place == requests then name.last
                 else if path.getParent == copies then path.getFileName.toString.split("@", 2).drop(1).mkString
                 else ""
-              Option.when(turn > now.minusSeconds(600).toEpochMilli)(
-                // A released Plugin Studio writes its own folder into `try`. Only what lies in `tries` is a copy.
-                TryRequest(name.head, path, turn, updates = place == requests || path.getParent != copies, route)
-              )
+              // A released Plugin Studio writes its own folder into `try`. Only what lies in `tries` is a copy.
+              Some(TryRequest(name.head, path, turn, updates = place == requests || path.getParent != copies, route))
           }.toOption.flatten
           Files.deleteIfExists(taken)
-          found.filter(request =>
-            request.folder.isAbsolute && Files.isDirectory(request.folder) && !withdrawn(request, now)
-          )
+          found.filter { request =>
+            // Whoever waits hears why nothing comes of it. Only a request with a place for answers has somebody waiting.
+            def drop(why: TryOutcome): Boolean =
+              if place == requests then Problems.ignore("Plugin Studio is not told")(answer(request, why))
+              false
+            if stopped(request.route) then false
+            else if request.turn <= now.minusSeconds(600).toEpochMilli then drop(TryOutcome.Expired)
+            else if !request.folder.isAbsolute || !Files.isDirectory(request.folder) then
+              drop(TryOutcome.Failed("The folder of the plugin is gone."))
+            else !withdrawn(request, now)
+          }
         }
     }.sortBy(_.turn)
 

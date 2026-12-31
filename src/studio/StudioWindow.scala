@@ -88,6 +88,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   private val tryButton = button("Try in aivrelon", "primary-button")(tryOut())
   private val stopTrying = button("Stop updating")(updates.stop("No more updates. If aivrelon is asking about the plugin now, your answer there decides. Press Try to update it again."))
   private val stopCheck = button("Stop check")(stopChecking())
+  /** What a package would leave out is being looked for: one question about it is enough. */
+  private val packing = javafx.beans.property.SimpleBooleanProperty(false)
   private val packButton = button("Pack…")(pack())
   private val undoButton = button("Undo AI change")(undoChanges())
   private val chat = VBox(8)
@@ -219,7 +221,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
 
   def close(): Unit =
     // The answer to this request will never be seen, so its words are kept.
-    asking.filter(_.sent).foreach(giveBack)
+    asking.foreach(giveBack)
     kept.values.flatten.toVector.reverse.foreach((_, asked) => giveBack(asked))
     closed = true
     keepDraft()
@@ -336,7 +338,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     idea.setWrapText(true)
     idea.setPrefRowCount(4)
     idea.setAccessibleText("Your idea")
-    idea.setText(drafts.read("idea"))
+    idea.setText(drafts.open("idea"))
     val create = button("Create with AI", "primary-button")(send(idea.getText, None))
     create.disableProperty().bind(busy.or(blank(idea)).or(absent))
     val stop = button("Stop")(stopAi())
@@ -388,8 +390,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
 
   /** Words that were not sent stay with their plugin, also after Studio was closed. */
   private def keepDraft(): Unit =
-    val kept = project.map(open => drafts.write(Drafts.of(open.folder), ask.getText)).getOrElse(true)
-    if !(drafts.write("idea", idea.getText) && kept) then say("Your words could not be written to the disk: " + home.resolve(".drafts"))
+    val kept = project.map(open => drafts.keep(Drafts.of(open.folder), ask.getText)).getOrElse(true)
+    if !(drafts.keep("idea", idea.getText) && kept) then say("Your words could not be written to the disk: " + home.resolve(".drafts"))
 
   private def createFrom(id: String)(fill: Path => Unit): Unit = if !busy.get then
     Try(Workspace.create(home, id)(fill)) match
@@ -417,12 +419,15 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     Option(chooser.showDialog(stage)).foreach(folder => portFrom(folder.toPath))
   /** Words and modules that were chosen for this source wait here until the plugin is made. */
   private def portDraft(folder: Path): String = "port-" + Drafts.of(folder.toAbsolutePath.normalize)
+  private def portModules(folder: Path): String = portDraft(folder) + "-modules"
   private def keepPort(folder: Path, added: Set[String], words: String): Unit =
-    val text = if added.isEmpty && words.isBlank then "" else added.toVector.sorted.map("+" + _).mkString("", "\n", "\n\n") + words
-    if !drafts.write(portDraft(folder), text) then say("Your words could not be written to the disk: " + home.resolve(".drafts"))
+    // Each in its own file: words may begin with any sign.
+    if !(drafts.keep(portDraft(folder), words) && drafts.keep(portModules(folder), added.toVector.sorted.map(java.net.URLEncoder.encode(_, "UTF-8")).mkString("\n"))) then say("Your words could not be written to the disk: " + home.resolve(".drafts"))
   private def keptPort(folder: Path): (Set[String], String) =
-    val (modules, words) = drafts.read(portDraft(folder)).split("\n", -1).toVector.span(_.startsWith("+"))
-    (modules.map(_.drop(1)).filter(name => Try(Files.isDirectory(folder.resolve(name))).getOrElse(false)).toSet, words.dropWhile(_.isEmpty).mkString("\n"))
+    val modules = drafts.open(portModules(folder)).linesIterator.toVector.flatMap(name => Try(java.net.URLDecoder.decode(name, "UTF-8")).toOption)
+    (modules.filter(name => Try(Files.isDirectory(folder.resolve(name))).getOrElse(false)).toSet, drafts.open(portDraft(folder)))
+  /** The plugin is made, so nothing is kept for another attempt. */
+  private def forgetPort(folder: Path): Unit = Vector(portDraft(folder), portModules(folder)).foreach(drafts.forget)
   private[studio] def portFrom(folder: Path): Unit =
     val (added, words) = keptPort(folder)
     portFrom(folder, added, words)
@@ -515,7 +520,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       JetBrainsImport.make(source.report, folder)
       Kit.addRules(folder)
       Porting.remember(folder, source.report)
-      drafts.write(portDraft(source.folder), ""): Unit
+      forgetPort(source.folder)
     }
     else if chosen == rewrite then
       send("Port this JetBrains plugin to aivrelon." + (if wish.getText.isBlank then "" else "\n" + wish.getText.trim), None, Some(source),
@@ -628,7 +633,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     SplitPane.setResizableWithParent(left, false)
     SplitPane.setResizableWithParent(right, false)
     checkButton.disableProperty().bind(checking)
-    packButton.disableProperty().bind(checking)
+    packButton.disableProperty().bind(checking.or(packing))
     stopTrying.setVisible(false)
     stopTrying.managedProperty().bind(stopTrying.visibleProperty())
     title.setMinWidth(0)
@@ -652,7 +657,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     leave()
     project = Some(chosen)
     opened = None
-    ask.setText(drafts.read(Drafts.of(chosen.folder)))
+    ask.setText(drafts.open(Drafts.of(chosen.folder)))
     undo = Vector.empty
     undoButton.setVisible(false)
     earlier = Vector.empty
@@ -1032,7 +1037,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
           else
             // Stop works from here on. All files are compared before anything is written: saving may already start a new
             // version in aivrelon.
-            val asked = Request(text)
+            val asked = Request(text, project)
             asking = Some(asked)
             busy.set(true)
             def over(): Unit =
@@ -1138,16 +1143,25 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     checkAgain = None
     next.foreach(checkSaved)
 
-  private def showMistakes(open: Workspace, problems: Vector[PluginProblem]): Unit =
+  /** Reads plugin.json once more between two looks at the files: the mistakes are those of exactly these files. */
+  private[studio] def showMistakes(open: Workspace): Unit =
     val number = looks.incrementAndGet()
-    InBackground(open.look(true))(_.foreach { seen =>
-      if project.contains(open) then
-        show(open, number, seen.stamp)
-        showReport(Some(new Checked(PluginCheck.Report(false, "plugin.json has mistakes:" +: problems.map("  " + _)), seen)))
-    })
+    InBackground {
+      val before = open.look(true)
+      val found = open.manifest
+      (before, found, open.look(true))
+    } {
+      case Failure(error) => if project.exists(_.folder == open.folder) then fail("plugin.json could not be read", InBackground.message(error))
+      case Success((before, found, after)) => if project.exists(_.folder == open.folder) then
+        show(open, number, after.stamp)
+        found match
+          case Left(problems) if !before.differs(after) =>
+            showReport(Some(new Checked(PluginCheck.Report(false, "plugin.json has mistakes:" +: problems.map("  " + _)), before)))
+          case _ => say("plugin.json had mistakes, and it was changed at that moment. Try once more.")
+    }
 
   private def tryOut(): Unit = for open <- project if save() && whole(open) do open.manifest match
-    case Left(problems) => showMistakes(open, problems)
+    case Left(_) => showMistakes(open)
     case Right(manifest) =>
       launcher.program.orElse(chooseAivrelon()).foreach { program =>
         Try((requests.version(program), requests.speaks(program))) match
@@ -1158,7 +1172,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
               if !known then strangers += program -> version
               updates.start(open, manifest.id, program, version, known)(openProgram(launcher, program)) {
                 case Failure(error: Updates.NotOpened) => fail("aivrelon could not be opened", InBackground.message(error) +
-                  "\n\nThe plugin had been handed over already and was taken back. If aivrelon runs, it may still ask about it.")
+                  "\n\nThe plugin had been handed over already, and Studio is taking it back now. If aivrelon runs, it may still ask about it.")
                 case Failure(error) => fail("The plugin was not sent to aivrelon", InBackground.message(error))
                 case Success(_) => sentTo(open, program, known)
               }
@@ -1179,11 +1193,13 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     found.foreach(program => prefs.put("aivrelon", program.toString))
     found
 
-  private def pack(): Unit = for open <- project if save() && whole(open) do open.manifest match
-    case Left(problems) => showMistakes(open, problems)
+  private def pack(): Unit = for open <- project if !packing.get && save() && whole(open) do open.manifest match
+    case Left(_) => showMistakes(open)
     case Right(manifest) if Porting.reminder(open.folder).forall(text => ui.confirm("Pack a ported plugin?", text, "Pack", stage)) =>
+      packing.set(true)
       InBackground(open.leftOut) { found =>
-        if project.contains(open) then found.fold(error => Left(InBackground.message(error)), identity) match
+        packing.set(false)
+        if !closed && project.contains(open) then found.fold(error => Left(InBackground.message(error)), identity) match
           case Left(reason) => fail("The plugin was not packed", reason)
           case Right(names) => if packable(names) then
             val chooser = FileChooser()
@@ -1248,7 +1264,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     if text.trim.isEmpty || busy.get || absent.get || provider.get == null || !save() then refused()
     else
       busy.set(true)
-      val asked = Request(text)
+      val asked = Request(text, target, port.nonEmpty)
       asking = Some(asked)
       // The answer is about the files as they are now, whatever is saved while the AI writes.
       prepare(text, target, port, target.nonEmpty && report) { ready =>
@@ -1256,13 +1272,16 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
         asking = None
         if closed then refused()
         else if asked.stopped then
+          giveBack(asked)
           say("Stopped. Nothing was sent, and your words are still here.")
           refused()
         else if target != project then
           say(s"You left ${target.fold("the start page")(_.folder.getFileName.toString)} before the request was ready, so nothing was sent. Your words are still there.")
+          giveBack(asked)
           refused()
         else ready match
           case Left(reason) =>
+            giveBack(asked)
             say(reason)
             refused()
           case Right(all) => transmit(all, accepted, refused)
@@ -1275,7 +1294,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       val followed = Journal(kind.title, prompt.length)
       log.clear()
       logShown.set(true)
-      val asked = Request(text, Some(ready))
+      val asked = Request(text, target, port.nonEmpty, Some(ready))
       Ai.ask(kind, prompt, secrets, followed.heard) match
         case Left(reason) =>
           answered(Left(reason), asked)
@@ -1343,7 +1362,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
         else if project.map(_.folder) == key && kept.getOrElse(key, Vector.empty).exists(_._2 eq asked) then
           kept += key -> kept(key).filterNot(_._2 eq asked)
           if key.isEmpty then offerKept()
-          received(answer, Request(asked.text, Some(ready.copy(target = project))))
+          received(answer, Request(asked.text, project, ready.port.nonEmpty, Some(ready.copy(target = project))))
         free
       if key.isEmpty then keptIdea.getChildren.addAll(label(s"$words You asked: ${Assistant.shorten(ready.text, 200)}", "small wrap"), button("Look at the answer") { use(); () })
       else
@@ -1356,6 +1375,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
           import ready.*
           if target.nonEmpty then
             earlier :+= text
+            asked.remembered = true
             showPayload()
             bubble(kind.title.toUpperCase, if answer.text.isEmpty then "Done." else answer.text, "assistant")
           if answer.changes.nonEmpty then
@@ -1369,6 +1389,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
                 case Some(Decision(checks, starts)) =>
                   def finish(): Unit =
                     if !apply(answer, ready, checks, starts) then giveBack(asked)
+                    else if !checks && target.exists(open => updates.mayAsk(open.folder)) then
+                      bubble("STUDIO", "aivrelon may still be asking about the version that it got before. A yes there installs that earlier version.", "system")
                     checkWaiting()
                   // An earlier stop that did not reach aivrelon has to reach it before anything is saved.
                   if target.forall(open => checks && !updates.unsettled(open.folder)) then finish()
@@ -1380,11 +1402,10 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
                     case Right(_) => finish()
                   }
                 case None =>
+                  // The words can be changed and sent again.
+                  giveBack(asked)
                   if target.isEmpty then say(if port.nonEmpty then portStays else "The plugin was not created. Your idea is still here.")
-                  else
-                    bubble("STUDIO", "The changes were not saved.", "system")
-                    // The words can be changed and sent again.
-                    giveBack(asked)
+                  else bubble("STUDIO", "The changes were not saved.", "system")
   private val portStays = "Nothing was ported. What you wrote and chose is kept: choose the same source code again to go on."
   /** The question, while a check that waits does not begin. Whatever the answer is, it goes on after that. */
   private def decide(answer: Answer, target: Option[Workspace]): Option[Decision] =
@@ -1398,11 +1419,18 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   private def counted(number: Int, what: String): String = s"$number $what${if number == 1 then "" else "s"}"
 
   /** The words of a request without an answer return, before those that were typed meanwhile. */
-  private def giveBack(asked: Request): Unit = for ready <- asked.ready; open <- ready.target do
-    if project.exists(_.folder == open.folder) then ask.setText(Drafts.join(asked.text, ask.getText))
-    else
-      val name = Drafts.of(open.folder)
-      if !drafts.write(name, Drafts.join(asked.text, drafts.read(name))) then say("The words of your request could not be kept.")
+  private def giveBack(asked: Request): Unit =
+    // It is a request to come again and not an earlier one: the AI must not read it twice.
+    if asked.remembered && project.map(_.folder) == asked.target.map(_.folder) then
+      asked.remembered = false
+      val place = earlier.lastIndexOf(asked.text)
+      if place >= 0 then earlier = earlier.patch(place, Nil, 1)
+      showPayload()
+    // What a button wrote was never typed, and nobody misses it before it is sent.
+    if asked.sent || asked.text != StudioWindow.repair then asked.target match
+      case None => if !asked.ports then idea.setText(Drafts.join(asked.text, idea.getText))
+      case Some(open) if project.exists(_.folder == open.folder) => ask.setText(Drafts.join(asked.text, ask.getText))
+      case Some(open) => if !drafts.add(Drafts.of(open.folder), asked.text) then say("The words of your request could not be kept.")
 
   private def refused(reason: String): Unit =
     say("Nothing was saved")
@@ -1546,6 +1574,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
             case Left(trouble) =>
               fail(trouble.headline, trouble.text)
               keptAside(trouble)
+              // Nobody agreed to start files that may not fit together, or that were only to be saved.
+              if !checks || trouble.lost.nonEmpty then allowed -= open.folder
               reopen(open)
               false
             case Right(steps) =>
@@ -1571,7 +1601,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
           case Success(open) =>
             // What the person typed meanwhile is another idea.
             if port.isEmpty && idea.getText.trim == text.trim then idea.clear()
-            port.foreach(source => drafts.write(portDraft(source.folder), ""))
+            port.foreach(source => forgetPort(source.folder))
             openPlugin(open)
             bubble("YOU", text, "user")
             bubble(kind.title.toUpperCase, answer.text, "assistant")
@@ -1660,8 +1690,10 @@ object StudioWindow:
   /** Everything that one request sends: what the person can look at and what leaves this computer are the same. */
   private case class Outgoing(text: String, target: Option[Workspace], /** As it lay on the disk. */ disk: Option[Snapshot], seen: Option[Snapshot], kind: Ai, port: Option[PortSource], prompt: String)
   /** What the AI was asked. Without `ready` its files are still being read. */
-  private final class Request(val text: String, val ready: Option[Outgoing] = None):
+  private final class Request(val text: String, val target: Option[Workspace], /** Its words are kept with the source. */ val ports: Boolean = false, val ready: Option[Outgoing] = None):
     var stopped = false
+    /** It stands among the earlier requests. */
+    var remembered = false
     def sent: Boolean = ready.nonEmpty
 
   /** The look of aivrelon plus a few rules of Studio. Windows has no Menlo. */

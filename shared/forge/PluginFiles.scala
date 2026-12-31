@@ -129,6 +129,10 @@ object PluginFiles:
     val place = folder.resolve(aside)
     if Files.isDirectory(place, LinkOption.NOFOLLOW_LINKS) then walk(place, links = true).map(_._1) else Vector.empty
 
+  /** The same with what each of them holds, so a question about them is about exactly these. */
+  def sparedNow(folder: Path): Map[String, String] =
+    spared(folder).map(path => path -> print(folder.resolve(aside).resolve(path))).toMap
+
   /** Brings the data of the plugin from the installed folder into the new one, before anything is replaced. Nothing of
     * the old folder changes, so it can return as it was. Of its programs nothing comes to a place where it would run:
     * one that did not come with the version before, or was changed since, is put aside. `manifests` are the old and the
@@ -136,9 +140,8 @@ object PluginFiles:
     */
   def keep(old: Path, next: Path, manifests: Vector[PluginManifest]): Unit =
     if Files.isDirectory(old, LinkOption.NOFOLLOW_LINKS) then
-      val list = read(old)
       // Of a version without a full list nobody knows which files were data.
-      val before = list.filter(_.whole).fold(Map.empty[String, String])(_.files)
+      val before = read(old).filter(_.whole).fold(Map.empty[String, String])(_.files)
       val starts = manifests.flatMap(entries).toSet
       walk(old, links = true).filterNot((path, _) => records(path)).foreach { (path, file) =>
         val link = Files.isSymbolicLink(file)
@@ -150,8 +153,8 @@ object PluginFiles:
         if putAside(path) then spare(room(next, target), file, now)
         else if before.get(path).contains(now) || same then ()
         else if code(path) || starts(path) then
-          // The program itself was never data.
-          if !(starts(path) && list.exists(_.files.get(path).contains(now))) then spare(room(next, put), file, now)
+          // Without a full list nobody knows whether the program itself is still what was installed, so it is kept too.
+          spare(room(next, put), file, now)
         else if !theirs && Try(bring(file, target)).isSuccess then ()
         // The author did not touch this file, the plugin did.
         else if theirs && before.contains(path) && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) &&

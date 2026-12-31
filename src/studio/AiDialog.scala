@@ -47,6 +47,8 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Regist
     model.setEditable(true)
     model.setMaxWidth(Double.MaxValue)
     model.setAccessibleText("Model")
+    /** The record that the fields began with: another Studio may have changed it since. */
+    var begun = Option.empty[Ai.Server]
     def current: Option[Ai.Server] = load().find(_.name == names.getValue)
     /** The key that a request to this address would have: the typed one, else the one that is saved for it. */
     def usedKey(address: String, typed: String): Option[String] = if typed.nonEmpty then Some(typed) else secrets.read(address)
@@ -66,6 +68,7 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Regist
     /** What was typed for the other servers of the list, without the keys. */
     val drafts = scala.collection.mutable.HashMap.empty[String, (String, String, String)]
     def show(server: Option[Ai.Server]): Unit =
+      begun = server
       name.setText(server.fold("")(_.name))
       base.setText(server.fold("")(_.base))
       key.clear()
@@ -163,8 +166,10 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Regist
       window.getScene.getRoot.setDisable(false)
       done.fold(error => message.setText("This was not saved: " + InBackground.message(error)), work)
     val add = button("Save and use", "primary-button")(if ownKey() then
-      val before = current
-      val others = load().filterNot(before.contains)
+      val before = begun
+      // Those who were told to get the new key too.
+      val told = sharing(address).toSet
+      val others = load().filterNot(one => before.exists(_.name == one.name))
       val typed = key.getText.trim
       if typed.nonEmpty && !Secrets.valid(typed) then message.setText("This key has characters that no key has. Copy it again.")
       else Ai.checked(name.getText, address, model.getEditor.getText, others) match
@@ -179,15 +184,23 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Regist
           InBackground(registry.change { all =>
             // Another Studio may have changed the list since this window was opened.
             val others = all.filterNot(one => before.exists(_.name == one.name))
-            if others.exists(_.name.equalsIgnoreCase(server.name)) then (all, None)
+            val now = before.flatMap(old => all.find(_.name == old.name))
+            val users = others.filter(_.base == server.base).map(_.name)
+            if others.exists(_.name.equalsIgnoreCase(server.name)) then (all, Left((now, s"Another Plugin Studio has just added an AI called ${server.name}. Choose another name.")))
+            else if now != before then (all, Left((now, now.fold(s"Another Plugin Studio has removed ${before.get.name} meanwhile. Your values are still here: save again to add it.")(newer =>
+              s"Another Plugin Studio has changed ${newer.name} meanwhile. It uses ${newer.base} and the model ${newer.model} now. Your values are still here: save again to put them in place of those."))))
+            else if typed.nonEmpty && users.exists(!told(_)) then (all, Left((now, s"${list(users)} this address too since a moment ago. Save again if the new key is for all of them.")))
             else
               val kept = typed.isEmpty || secrets.write(server.base, typed)
               val left = before.map(_.base).filter(old => old != server.base && !others.exists(_.base == old))
               left.foreach(secrets.forget)
-              (others :+ server, Some((kept, left.filterNot(secrets.gone))))
+              (others :+ server, Right((kept, left.filterNot(secrets.gone))))
           })(settled {
-            case None => message.setText(s"Another Plugin Studio has just added an AI called ${server.name}. Choose another name.")
-            case Some((kept, left)) =>
+            case Left((now, reason)) =>
+              begun = now
+              message.setText(reason)
+              tellShared()
+            case Right((kept, left)) =>
               changed(Some(server))
               window.close()
               if !kept then
@@ -204,6 +217,7 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Regist
         turn += 1
         window.getScene.getRoot.setDisable(true)
         InBackground(registry.change { all =>
+          if !all.contains(server) then throw IllegalStateException(s"another Plugin Studio has changed ${server.name} meanwhile. Open this window again.")
           val rest = all.filterNot(_ == server)
           // The key goes with the last one that uses it, also when another Studio has just added one.
           val needed = rest.exists(_.base == server.base)

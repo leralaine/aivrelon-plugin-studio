@@ -354,17 +354,20 @@ object PluginScript:
           s"${names.headOption.getOrElse("The program")} was not found on this computer. Install it, restart aivrelon and turn the plugin on again."
         )
 
-  /** The command as one line in which every part can be told from the next. Signs that cannot be seen, or that turn the
-    * text around them, are written as their numbers.
+  /** A name as it is. Signs that cannot be seen, that turn the text around them or that the window draws like others
+    * are written as their numbers.
     */
+  def visible(text: String): String = text.flatMap(char =>
+    if char.isControl || char == '…' || Character.getType(char) == Character.FORMAT then f"\\u${char.toInt}%04x"
+    else char.toString
+  )
+
+  /** The command as one line in which every part can be told from the next. */
   def shown(command: Vector[String]): String =
     command.map(part =>
       if part.nonEmpty && part.forall(char => char.isLetterOrDigit || "-_./\\:=+@,".contains(char)) then part
       else
-        "\"" + part.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").flatMap(char =>
-          if char.isControl || Character.getType(char) == Character.FORMAT then f"\\u${char.toInt}%04x"
-          else char.toString
-        ) + "\""
+        "\"" + visible(part.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")) + "\""
     ).mkString(" ")
 
   def programs(file: String): Vector[String] = file.split('.').last.toLowerCase match
