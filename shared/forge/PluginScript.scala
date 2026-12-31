@@ -132,14 +132,17 @@ final class PluginScript(
     var task: ScheduledFuture[?] = null
     task = timer.scheduleWithFixedDelay(
       () =>
-        family.asScala.toVector.foreach(_.descendants().forEach(family.add(_)))
+        // One look that fails must not be the last one.
+        Problems.ignore("The next look comes in a moment")(look())
         if family.asScala.forall(!_.isAlive) then task.cancel(false)
       ,
       0,
       40,
       TimeUnit.MILLISECONDS
     )
+  private def look(): Unit = family.asScala.toVector.foreach(_.descendants().forEach(family.add(_)))
   private def kill(process: Process): Unit =
+    if watched then Problems.ignore("What was seen before is ended all the same")(look())
     process.descendants().iterator().asScala.toVector.foreach(child => Try(child.destroyForcibly()))
     process.destroyForcibly()
     family.asScala.toVector.foreach { member =>
@@ -210,9 +213,10 @@ final class PluginScript(
   private def running: Option[Process] = starting.synchronized(synchronized(child))
 
   /** Closing the input lets a script finish by itself; what is still alive is ended soon after, also when aivrelon ends
-    * in that moment. `gone` hears when nothing of it runs any more.
+    * in that moment. `gone` hears when nothing of it runs any more, and only then; `stuck` hears once that something of
+    * it does not end.
     */
-  def stop(gone: () => Unit = () => ()): Unit =
+  def stop(gone: () => Unit = () => (), stuck: () => Unit = () => ()): Unit =
     synchronized { if !closed then close() }
     val process = running
     if process.isEmpty then gone()
@@ -221,13 +225,17 @@ final class PluginScript(
       Threads.lasting(
         "end-plugin",
         () =>
-          try
-            process.waitFor(300, TimeUnit.MILLISECONDS)
-            val family = process.descendants().iterator().asScala.toVector :+ process.toHandle
-            kill(process)
-            // A program that cannot be ended must not keep the plugin off for good.
-            PluginScript.ended(family, 10)
-          finally gone()
+          process.waitFor(300, TimeUnit.MILLISECONDS)
+          val family = process.descendants().iterator().asScala.toVector :+ process.toHandle
+          kill(process)
+          if !PluginScript.ended(family, PluginScript.usualEnd) then
+            stuck()
+            // A program that waits for a disk ends when the disk answers. Until then the next one stays away.
+            Threads.io { () =>
+              while !PluginScript.ended(family, 30) do family.foreach(member => Try(member.destroyForcibly()))
+              gone()
+            }
+          else gone()
       )
     }
 
@@ -253,6 +261,7 @@ object PluginScript:
       java.util.concurrent.CompletableFuture.allOf(programs.map(_.onExit())*).get(seconds, TimeUnit.SECONDS)
     )
     !programs.exists(_.isAlive)
+  private val usualEnd = 10
   private val maxWaiting = 200
   private val maxPerSecond = 300
   private val maxLine = 4 * 1024 * 1024

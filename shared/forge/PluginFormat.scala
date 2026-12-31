@@ -259,7 +259,11 @@ object PluginFormat:
       ),
       may(
         "jar",
-        Text(pattern = Some("(?![sS][rR][cC]/)(?!(.*/)?\\.\\.?/)[^/\\\\:]([^\\\\:]*[^/\\\\:])?\\.[jJ][aA][rR]")),
+        Text(pattern =
+          Some(
+            "(?![sS][rR][cC]/)(?!(.*/)?\\.\\.?/)[^/\\\\:*?\"<>|\\x00-\\x1f]([^\\\\:*?\"<>|\\x00-\\x1f]*[^/\\\\:*?\"<>|\\x00-\\x1f])?\\.[jJ][aA][rR]"
+          )
+        ),
         "Full access: the jar with the plugin. With Java files in \"src\" aivrelon builds it by itself.",
         "Полный доступ: jar с плагином. Если в папке `src` есть файлы Java, aivrelon соберёт его сама."
       ),

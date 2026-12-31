@@ -44,6 +44,9 @@ trait PluginHost:
   /** The script failed twice and stays off. */
   def gaveUp(plugin: PluginManifest, reason: String): Unit
 
+  /** The script does not start now, although the plugin stays switched on. */
+  def blocked(plugin: PluginManifest, reason: String): Unit = ()
+
 /** Starts and stops the scripts of switched-on plugins, tells them what happens and does what they ask within their
   * permissions.
   */
@@ -55,7 +58,9 @@ final class PluginScripts(
   /** Which variables of the environment a script gets, by name. */
   keeps: String => Boolean = _ => true,
   /** Every program that a script starts ends with it, see `PluginScript`. */
-  watched: Boolean = false
+  watched: Boolean = false,
+  /** Why a plugin must not start at this moment. Asked before every start, also a repeated or a late one. */
+  barred: PluginManifest => Option[String] = _ => None
 ):
   import PluginScripts.*
   private final class Running(val plugin: PluginManifest, val dir: Path, val stamp: String):
@@ -85,14 +90,15 @@ final class PluginScripts(
   /** Makes the running scripts match the installed plugins. */
   def sync(plugins: Vector[InstalledPlugin], enabled: Boolean): Unit =
     val wanted = plugins.collect {
-      case InstalledPlugin(_, dir, Some(manifest), PluginState.On) if enabled && manifest.level == PluginLevel.Script =>
+      case InstalledPlugin(_, dir, Some(manifest), PluginState.On, _)
+          if enabled && manifest.level == PluginLevel.Script =>
         (manifest, dir, stamp(manifest, dir))
     }
     waiting = Map.empty
     running.values.filterNot(r => wanted.contains((r.plugin, r.dir, r.stamp))).toVector.foreach(r => stop(r.plugin.id))
     wanted.filterNot((manifest, _, _) => running.contains(manifest.id)).foreach { (manifest, dir, stamp) =>
-      reasons -= manifest.id
       failures -= manifest.id
+      // Why it waits is still true then.
       if ending.contains(manifest.id) then waiting += manifest.id -> (() => launch(manifest, dir, stamp))
       else launch(manifest, dir, stamp)
     }
@@ -103,6 +109,12 @@ final class PluginScripts(
       manifest.main.flatMap(main => Try(Files.getLastModifiedTime(dir.resolve(main)).toString).toOption).getOrElse("")
 
   private def launch(manifest: PluginManifest, dir: Path, stamp: String): Unit =
+    reasons -= manifest.id
+    barred(manifest).fold(begin(manifest, dir, stamp))(block(manifest, _))
+  private def block(plugin: PluginManifest, reason: String): Unit =
+    reasons += plugin.id -> reason
+    host.blocked(plugin, reason)
+  private def begin(manifest: PluginManifest, dir: Path, stamp: String): Unit =
     PluginScript.command(manifest, dir, locate) match
       case Left(reason)   => giveUp(manifest, reason)
       case Right(command) =>
@@ -156,26 +168,37 @@ final class PluginScripts(
 
   def stop(id: String): Unit =
     waiting -= id
-    drop(id).map(_.script).foreach { script =>
+    drop(id).foreach { item =>
+      val script = item.script
       ending += id -> (ending.getOrElse(id, Vector.empty) :+ script)
-      script.stop(() =>
-        onUi(() =>
-          val left = ending.getOrElse(id, Vector.empty).filterNot(_ eq script)
-          if left.nonEmpty then ending += id -> left
-          else
-            ending -= id
-            waiting.get(id).foreach { start =>
-              waiting -= id
-              if !running.contains(id) then start()
-            }
-        )
+      script.stop(
+        () =>
+          onUi(() =>
+            val left = ending.getOrElse(id, Vector.empty).filterNot(_ eq script)
+            if left.nonEmpty then ending += id -> left
+            else
+              ending -= id
+              waiting.get(id).foreach { start =>
+                waiting -= id
+                if !running.contains(id) then start()
+              }
+          ),
+        () =>
+          onUi(() =>
+            block(
+              item.plugin,
+              "A program that it started before does not end. The plugin starts again when that program is gone; closing aivrelon helps too."
+            )
+          )
       )
     }
 
-  /** Returns the scripts to wait for with `stopNow`, away from the interface thread. */
+  /** Returns the scripts to wait for with `stopNow`, away from the interface thread. They stay known until they are
+    * really gone, so nothing starts beside one that does not end.
+    */
   def release(id: String): Vector[PluginScript] =
-    waiting -= id
-    drop(id).map(_.script).toVector ++ ending.getOrElse(id, Vector.empty)
+    stop(id)
+    ending.getOrElse(id, Vector.empty)
   def close(): Unit =
     val scripts = running.values.toVector
     running = Map.empty

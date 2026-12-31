@@ -111,7 +111,7 @@ object PluginManifest:
     else
       Try(Path.of(name).normalize.toString.replace('\\', '/')).toOption.filter { path =>
         val lower = path.toLowerCase(java.util.Locale.ROOT)
-        lower.matches("(.*/)?[^/]+\\.jar") && !path.startsWith("..") && !lower.startsWith("src/")
+        lower.matches("(.*/)?[^/]+\\.jar") && !path.startsWith("../") && !lower.startsWith("src/")
       }
 
   /** `exists` tells whether the plugin folder has the file, `built` that the jar comes from the sources there. */
@@ -136,7 +136,10 @@ object PluginManifest:
       if version.nonEmpty && !version.matches(PluginFormat.versionPattern) then
         reader.fail("version", "Use three numbers, for example \"1.0.0\".")
       def file(key: String): Option[String] = reader.optional(key).map { name =>
-        if !exists(name) && !(built && key == "jar" && jarPath(name).nonEmpty) then
+        // Such a file is there in the folder of the author, and never in an installed plugin.
+        if name.split("[/\\\\]").exists(PluginStore.left) then
+          reader.fail(key, s"aivrelon does not install \"$name\". Give the file another place or name.")
+        else if !exists(name) && !(built && key == "jar" && jarPath(name).nonEmpty) then
           reader.fail(key, s"The plugin folder has no file \"$name\".")
         name
       }

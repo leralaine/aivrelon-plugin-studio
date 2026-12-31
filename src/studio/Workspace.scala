@@ -1,6 +1,6 @@
 package studio
 
-import forge.{PluginBuild, PluginError, PluginLoader, PluginManifest, PluginProblem, PluginStore}
+import forge.{PluginBuild, PluginError, PluginLoader, PluginManifest, PluginProblem, PluginStore, PluginWriting}
 import java.nio.file.*
 import java.nio.file.attribute.{BasicFileAttributes, FileTime}
 import java.util.zip.{ZipEntry, ZipOutputStream}
@@ -15,7 +15,7 @@ object Kit:
   private lazy val files: Vector[String] = String(resource("files.txt"), "UTF-8").linesIterator.filter(_.nonEmpty).toVector
   /** Rules and format; Studio looks after them, neither the AI nor a package needs to touch them. */
   val rules: Set[String] = Set("AGENTS.md", "CLAUDE.md", "plugin.schema.json")
-  def text(name: String): String = String(resource("kit/" + name), "UTF-8")
+  def text(name: String): String = String(resource("kit/" + name), "UTF-8").replace("\r\n", "\n")
 
   case class Example(id: String, name: String, description: String, level: String)
   lazy val examples: Vector[Example] = files.filter(_.matches("examples/[^/]+/plugin.json")).flatMap { path =>
@@ -84,7 +84,7 @@ final class Snapshot(val space: Workspace, val files: Vector[(String, FileState)
     case _ => Workspace.encode(text, None)
 
 /** What a file was at one moment, for one that Studio does not show. Its content is not kept, only what tells it from another. */
-final case class Print(size: Long, hash: String)
+final case class Print(size: Long, hash: String, /** These very bytes are a text that Studio would show. */ shown: Boolean)
 
 /** One plugin being made: its folder and the files in it. */
 final class Workspace(val folder: Path):
@@ -109,12 +109,13 @@ final class Workspace(val folder: Path):
       override def visitFile(file: Path, info: BasicFileAttributes): FileVisitResult =
         val name = file.getFileName.toString
         if info.isRegularFile && !left(name) && !packed(name) then found += folder.relativize(file).toString.replace('\\', '/') -> info
-        if found.size >= limit then FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+        // One more than the limit tells that there are more.
+        if found.size > limit then FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
       override def visitFileFailed(file: Path, error: java.io.IOException): FileVisitResult =
         // One that is gone by now is not missed.
         if Files.exists(file, LinkOption.NOFOLLOW_LINKS) then readable = false
         FileVisitResult.CONTINUE)
-    (found.toVector, readable && found.size < limit)
+    (found.take(limit).toVector, readable && found.size <= limit)
 
   /** The file for this name, or the reason why it may not be touched. Mac and Windows take "agents.md" for "AGENTS.md":
     * a name that leads to a file written in another way is refused, so nothing gets around the names that are looked at.
@@ -174,7 +175,9 @@ final class Workspace(val folder: Path):
     */
   def write(name: String, text: String, expected: Option[Array[Byte]]): Either[String, Array[Byte]] = locate(name).flatMap { file =>
     val bytes = encode(text, expected)
-    Try { replace(file, bytes, expected, folder); bytes }.toEither.left.map(error => s"Cannot save \"$name\": ${forge.InBackground.message(error)}")
+    // For a moment the file is not there: aivrelon waits for the end of it, and a Studio that ends there leaves a mark.
+    Try(PluginWriting.default.during[Try[Unit]](folder, !_.failed.toOption.exists(_.isInstanceOf[Stranded]))(Try(replace(file, bytes, expected, folder))).get)
+      .map(_ => bytes).toEither.left.map(error => s"Cannot save \"$name\": ${forge.InBackground.message(error)}")
   }
   /** Saves over whatever is there now. */
   def write(name: String, text: String): Either[String, Unit] = write(name, text, bytes(name)).map(_ => ())
@@ -183,6 +186,9 @@ final class Workspace(val folder: Path):
   /** For a file that Studio does not show. */
   def delete(name: String, expected: Print): Either[String, Unit] = locate(name).flatMap(file =>
     Try(erase(file, folder)(now => Workspace.print(now) == expected)).toEither.left.map(error => s"Cannot delete \"$name\": ${forge.InBackground.message(error)}"))
+
+  /** Files that were moved aside and did not come back, because Studio ended at that moment. */
+  def stranded: Vector[Path] = walk(maxStamped, _ => false)._1.map(_._1).filter(name => name.split('/').last.startsWith(beside) && name.endsWith(earlier)).map(folder.resolve(_))
 
   /** Changes whenever a file does, whoever changed it. It is about the files that aivrelon installs, hidden ones too. */
   def stamp: Stamp =
@@ -194,7 +200,7 @@ final class Workspace(val folder: Path):
     */
   def digest: Either[String, Map[String, String]] =
     val (files, whole) = walk(maxStamped, unwatched)
-    if files.size >= maxStamped then Left(s"there are $maxStamped files or more")
+    if !whole && files.size == maxStamped then Left(s"there are more than $maxStamped files")
     else if !whole then Left("a file or a folder in the plugin cannot be read")
     else if files.map(_._2.size).sum > maxDigested then Left(s"the files are larger than ${maxDigested / 1024 / 1024} MB together")
     else
@@ -206,17 +212,18 @@ final class Workspace(val folder: Path):
     val inside = Option.when(deep)(digest)
     Look(now, inside.flatMap(_.toOption), inside.flatMap(_.left.toOption))
 
-  /** What aivrelon takes with Try and a package leaves out, each by its outermost name: a plugin that reads such a file
-    * works here and not for others. The rules, what Studio notes for itself and what Python makes anew are no loss.
+  /** What aivrelon takes with Try and a package leaves out: a plugin that reads such a file works here and not for others.
+    * The rules and what Studio notes for itself count only when a file of the plugin speaks of them; plugin.json names the
+    * schema for the editor alone. Left: not every file
+    * could be looked at.
     */
-  def leftOut: Vector[String] =
-    walk(maxStamped, unwatched)._1.map(_._1).flatMap { name =>
-      val parts = name.split('/').toVector
-      if Kit.rules(name) || name == Porting.origin || parts.contains("__pycache__") then None
-      else parts.indexWhere(hidden) match
-        case -1 => None
-        case at => Some(parts.take(at + 1).mkString("/") + (if at + 1 < parts.size then "/" else ""))
-    }.distinct.sorted
+  def leftOut: Either[String, Vector[String]] =
+    val (found, whole) = walk(maxStamped, unwatched)
+    if !whole then Left(s"Studio cannot say what a package would leave out: the folder has more than $maxStamped files, or some of them cannot be read.")
+    else
+      val (ours, others) = found.map(_._1).partition(name => Kit.rules(name) || name == Porting.origin)
+      lazy val texts = files.filterNot(name => Kit.rules(name) || name == PluginManifest.fileName).flatMap(read(_).toOption)
+      Right((others.filter(_.split('/').exists(hidden)) ++ ours.filter(name => texts.exists(_.contains(name)))).sorted)
 
   /** One .aivplugin file without the rules and hidden files. It is installed once for practice, so a bad package never leaves Studio.
     * `agreed` is what the person knows to be left out.
@@ -229,10 +236,10 @@ final class Workspace(val folder: Path):
       try Try {
         val (listed, whole) = walk(maxFiles, hidden)
         val names = listed.map(_._1)
-        agreed.foreach(known => leftOut.filterNot(known.toSet) match
+        agreed.foreach(known => leftOut.fold(reason => throw IllegalStateException(reason), identity).filterNot(known.toSet) match
           case Vector() => ()
           case more => throw IllegalStateException(s"These files came meanwhile, and a package leaves them out: ${more.mkString(", ")}. Look at them and pack again."))
-        require(whole, s"The plugin has $maxFiles files or more, or some of them cannot be read.")
+        require(whole, s"The plugin has more than $maxFiles files, or some of them cannot be read.")
         val own = folder.toAbsolutePath.normalize
         // aivrelon builds this jar from the sources. One that lies here may be older than what was checked.
         val built = manifest.jar.filter(_ => PluginBuild.sources(folder).nonEmpty)
@@ -281,10 +288,8 @@ object Workspace:
   private val maxDigested = 64L * 1024 * 1024
   private val skipped = Set("node_modules", "__pycache__")
   private def hidden(name: String): Boolean = name.startsWith(".") || skipped(name)
-  /** What aivrelon does not install, and the files that Studio is writing at this moment. Other programs may have files
-    * with a similar name, and those count.
-    */
-  private def unwatched(name: String): Boolean = PluginStore.left(name) || name.matches("\\.aivrelon-studio-[0-9a-f-]+\\.tmp")
+  /** What aivrelon does not install, the files that Studio is writing at this moment included. */
+  private def unwatched(name: String): Boolean = PluginStore.left(name)
   private val beside = ".aivrelon-studio-"
 
   /** The state of all files. Two of them are equal only when nothing was saved in between. */
@@ -293,6 +298,8 @@ object Workspace:
   /** The files as they were at one moment; without `digest` nobody read them. */
   final case class Look(stamp: Stamp, digest: Option[Map[String, String]], /** Why they could not be read. */ unknown: Option[String] = None):
     def differs(later: Look): Boolean = stamp != later.stamp || digest.nonEmpty && later.digest.nonEmpty && digest != later.digest
+    /** Both were read whole, and they are the same: only this proves that a result is still about these files. */
+    def proves(later: Look): Boolean = stamp == later.stamp && digest.nonEmpty && digest == later.digest
   /** Every file was looked at. Otherwise nobody can say that nothing has changed. */
   def whole(stamp: Stamp): Boolean = !stamp.lastOption.contains(endless)
   private[studio] def hash(bytes: Array[Byte]): String =
@@ -305,7 +312,11 @@ object Workspace:
     }
     java.util.HexFormat.of.formatHex(digest.digest)
   private def print(file: Path): Print =
-    Print(Files.size(file), hash(file))
+    // A small one is read once: what is told about it and its digest are about the same bytes.
+    if Files.size(file) > maxBytes then Print(Files.size(file), hash(file), false)
+    else
+      val bytes = Files.readAllBytes(file)
+      Print(bytes.length, hash(bytes), bytes.length <= maxBytes && decode(bytes).nonEmpty)
   /** A finished plugin that lies among the files. */
   def packed(name: String): Boolean = PluginStore.packed(name)
   /** Names that a disk of Mac or Windows takes for the same one. */
@@ -335,8 +346,9 @@ object Workspace:
   private def stays(file: Path, root: Path): Unit =
     val wanted = root.toRealPath().resolve(root.toAbsolutePath.normalize.relativize(file.toAbsolutePath.normalize).toString)
     if plain(file.toRealPath().toString) != plain(wanted.toString) then moved
-  /** The old file stays whole until the new one takes its place, and only the file that was `expected` gives way. `root`
-    * is the folder that the file must not leave.
+  /** Only the file that was `expected` gives way: it is moved aside, looked at there and deleted when the new one is in its
+    * place. So nothing that another program writes at this very moment is lost. `root` is the folder that the file must not
+    * leave.
     */
   def replace(file: Path, bytes: Array[Byte], expected: Option[Array[Byte]], root: Path): Unit =
     Files.createDirectories(file.getParent)
@@ -346,32 +358,56 @@ object Workspace:
       Files.write(temp, bytes)
       if Files.exists(file) && !forge.PlatformTools.windows then Files.setPosixFilePermissions(temp, Files.getPosixFilePermissions(file))
       guard(file, expected)
-      if expected.isEmpty then Files.move(temp, file) else Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
+      if expected.isEmpty then publish(temp, file)
+      else aside(file, root)(old => java.util.Arrays.equals(Files.readAllBytes(old), expected.get)) { old =>
+        publish(temp, file)
+        Try(Files.deleteIfExists(old)): Unit
+      }
     finally Try(Files.deleteIfExists(temp)): Unit
   def erase(file: Path, expected: Array[Byte], root: Path): Unit =
     guard(file, Some(expected))
     erase(file, root)(now => Files.size(now) == expected.length && java.util.Arrays.equals(Files.readAllBytes(now), expected))
   /** A file could not return to its place. */
   final class Stranded(message: String, cause: Throwable) extends IllegalStateException(message, cause)
-  /** The file is moved aside first and looked at there: what is deleted is exactly what was looked at. */
-  private def erase(file: Path, root: Path)(same: Path => Boolean): Unit =
-    val aside = file.resolveSibling(beside + java.util.UUID.randomUUID + ".tmp")
-    Files.move(file, aside)
+  private def erase(file: Path, root: Path)(same: Path => Boolean): Unit = aside(file, root)(same)(Files.delete)
+  /** The file is moved aside first and looked at there: what gives way is exactly what was looked at. */
+  private def aside(file: Path, root: Path)(same: Path => Boolean)(work: Path => Unit): Unit =
+    val old = file.resolveSibling(beside + java.util.UUID.randomUUID + earlier)
+    Files.move(file, old)
+    var known = false
     val problem = Try {
-      stays(aside, root)
-      if !same(aside) then moved
-      Files.delete(aside)
+      stays(old, root)
+      if !same(old) then moved
+      known = true
+      work(old)
     }.failed.toOption
     problem.foreach { error =>
-      if Try(Files.move(aside, file)).isFailure then throw Stranded(s"${forge.InBackground.message(error)} The file is in $aside", error)
+      if Try(publish(old, file)).isFailure then
+        // Another program has written there meanwhile. What it replaced is what was expected, so nothing is lost.
+        if known && Files.exists(file, LinkOption.NOFOLLOW_LINKS) && Try(Files.deleteIfExists(old)).isSuccess then moved
+        throw Stranded(s"${forge.InBackground.message(error)} The earlier file is in $old", error)
       throw error
     }
+  private val earlier = "-earlier.tmp"
+  /** Gives the file its name and never replaces another one: a move alone would do that on Mac and Linux when it came at
+    * the same moment.
+    */
+  private def publish(temp: Path, file: Path): Unit =
+    if forge.PlatformTools.windows then Files.move(temp, file): Unit
+    else
+      val linked = try { Files.createLink(file, temp); true } catch
+        case error: FileAlreadyExistsException => throw error
+        // Not every disk can give a file two names.
+        case _: UnsupportedOperationException | _: java.io.IOException => false
+      if linked then Files.delete(temp) else Files.move(temp, file): Unit
 
   def home: Path = Path.of(System.getProperty("user.home"), "aivrelon-plugins")
+  /** One whose plugin.json was lost by a save that did not end has to be found too: only there is said where its copy is. */
+  def isPlugin(dir: Path): Boolean = Files.isRegularFile(dir.resolve(PluginManifest.fileName)) || Files.isDirectory(dir) && Saving.broken(Workspace(dir))
   def list(root: Path): Vector[Path] =
     if !Files.isDirectory(root) then Vector.empty
     else Using.resource(Files.list(root))(_.iterator().asScala.toVector)
-      .filter(dir => !dir.getFileName.toString.startsWith(".") && Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(dir.resolve(PluginManifest.fileName))).sortBy(_.getFileName.toString)
+      .filter(dir => !dir.getFileName.toString.startsWith(".") && Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) && isPlugin(dir)).sortBy(_.getFileName.toString)
 
   /** The folder that a new plugin with this id gets now. */
   def free(root: Path, id: String): Path =

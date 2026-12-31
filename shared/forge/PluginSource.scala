@@ -49,7 +49,9 @@ case class CatalogEntry(
   access: PluginLevel = PluginLevel.Simple,
   permissions: Set[PluginPermission] = Set.empty,
   runs: Vector[String] = Vector.empty,
-  needs: Vector[String] = Vector.empty
+  needs: Vector[String] = Vector.empty,
+  /** What it starts, part by part. None in a catalog from before this was written there. */
+  starts: Option[Vector[PluginStart]] = None
 ):
   /** Whether the catalog itself says what the plugin may do: then the user is asked before anything is fetched, and the
     * download must be no more than that.
@@ -258,7 +260,12 @@ object PluginCatalog:
             access,
             permissions.collect { case Right(permission) => permission }.toSet,
             texts("runs"),
-            texts("needs")
+            texts("needs"),
+            Option(json.get("starts")).collect { case list: JsonArray =>
+              list.asScala.toVector.collect { case parts: JsonArray =>
+                parts.asScala.toVector.collect { case part if part.isJsonPrimitive => part.getAsString }
+              }.collect { case kind +: parts if parts.nonEmpty => PluginStart(kind, parts) }
+            }
           )
         }
       case _ => Some(Left(s"Plugin ${index + 1} in catalog.json must be an object."))

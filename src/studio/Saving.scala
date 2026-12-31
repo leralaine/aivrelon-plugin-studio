@@ -38,6 +38,8 @@ object Saving:
     def make(folder: Path): Unit = { Files.createDirectory(folder); () }
   object Disk extends Disk
 
+  /** A place in the plugin, written as in plugin.json on every computer. */
+  private def placed(space: Workspace, path: Path): String = space.folder.relativize(path).toString.replace('\\', '/')
   def same(a: Option[Array[Byte]], b: Option[Array[Byte]]): Boolean = (a, b) match
     case (Some(one), Some(two)) => Arrays.equals(one, two)
     case (one, two) => one.isEmpty && two.isEmpty
@@ -100,7 +102,7 @@ object Saving:
             if back.isSuccess then takeBack(step)
             back.isFailure
           } ++ harmed
-          def names(folders: Iterable[Path]) = folders.toVector.map(space.folder.relativize(_).toString)
+          def names(folders: Iterable[Path]) = folders.toVector.map(placed(space, _))
           // A file that came back may have brought its folder, so only what is missing at the end counts.
           Left(Trouble(reason, lost.map(_.name), copy.filter(_ => lost.exists(_.before.nonEmpty)), names(stayed), names(cleared.flatMap(_.back(disk)).distinct)))
     }}
@@ -127,14 +129,13 @@ object Saving:
   /** Named after the plugin, so that a person finds it. A long name is cut: the whole one could be too long for the disk. */
   private def recovered(space: Workspace): String = ".recovered-" + space.folder.getFileName.toString.take(40) + "-"
   private def aside(space: Workspace, files: Vector[(String, Array[Byte])]): Path =
-    // Beside the plugin is the same disk. Where nobody may write, the folder of temporary files has to do.
+    // Beside the plugin is the same disk. Where nobody may write, the folder of temporary files has to do. Its name is for
+    // people; whose it is stands in a note, because other plugins may be called almost the same.
     val beside = space.folder.toAbsolutePath.getParent
     val folder = Try(Files.createTempDirectory(beside, recovered(space))).getOrElse(Files.createTempDirectory(recovered(space)))
     try
-      // Nobody looks for it there, so its place is written down.
-      if folder.getParent != beside then
-        val notes = Files.createDirectories(index(space))
-        Files.writeString(notes.resolve(java.util.UUID.randomUUID.toString), folder.toString, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, StandardOpenOption.SYNC)
+      val notes = Files.createDirectories(index(space))
+      Files.writeString(notes.resolve(java.util.UUID.randomUUID.toString), folder.toString, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, StandardOpenOption.SYNC)
       files.foreach { (name, bytes) =>
         val file = folder.resolve(name)
         Files.createDirectories(file.getParent)
@@ -146,31 +147,40 @@ object Saving:
       throw error
   private def forget(space: Workspace, copy: Path): Unit =
     Try(PluginStore.delete(copy))
-    if Files.notExists(copy, LinkOption.NOFOLLOW_LINKS) then elsewhere(space).filter(_._2 == copy).foreach((note, _) => Try(Files.deleteIfExists(note)))
-  /** Where Studio keeps in mind the copies of this very folder that do not lie beside it. */
+    if Files.notExists(copy, LinkOption.NOFOLLOW_LINKS) then noted(space).filter(_._2 == copy).foreach((note, _) => Try(Files.deleteIfExists(note)))
+  /** Where Studio keeps in mind the copies of this very folder. */
   private def index(space: Workspace): Path =
     val place = Try(space.folder.toRealPath()).getOrElse(space.folder.toAbsolutePath.normalize)
     PluginStore.defaultRoot.resolveSibling("recovered").resolve(java.util.UUID.nameUUIDFromBytes(place.toString.getBytes("UTF-8")).toString)
-  private def elsewhere(space: Workspace): Vector[(Path, Path)] =
+  private def noted(space: Workspace): Vector[(Path, Path)] =
     if !Files.isDirectory(index(space)) then Vector.empty
     else Try(Using.resource(Files.list(index(space)))(_.iterator().asScala.toVector)).getOrElse(Vector.empty)
       .flatMap(note => Try(note -> Path.of(Files.readString(note))).toOption)
   /** Earlier contents that a save left there because it could not finish. */
   def unfinished(space: Workspace): Vector[Path] =
-    val beside = Try(Using.resource(Files.newDirectoryStream(space.folder.toAbsolutePath.getParent))(_.iterator().asScala
-      .filter(_.getFileName.toString.startsWith(recovered(space))).toVector.sorted)).getOrElse(Vector.empty)
-    (beside ++ elsewhere(space).map(_._2)).filter(Files.isDirectory(_, LinkOption.NOFOLLOW_LINKS)).distinct
+    noted(space).map(_._2).filter(Files.isDirectory(_, LinkOption.NOFOLLOW_LINKS)).distinct.sorted
+  /** The same in words, with the time of each: a person has to know which save it was before anything is deleted. */
+  def earlier(space: Workspace): String =
+    val day = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy, HH:mm", java.util.Locale.ENGLISH).withZone(java.time.ZoneId.systemDefault)
+    def line(path: Path) = s"$path" + Try(s"  (${day.format(Files.getLastModifiedTime(path).toInstant)})").getOrElse("")
+    val (copies, stranded) = (unfinished(space), if broken(space) then space.stranded else Vector.empty)
+    (if copies.isEmpty then "" else s"\nThe files of ${space.folder} as they were before it are in:\n" + copies.map(line).mkString("\n")) +
+      (if stranded.isEmpty then "" else "\nThese files were moved aside and did not get their names back:\n" + stranded.map(line).mkString("\n"))
   /** The last save did not come to its end, so aivrelon takes nothing from this folder until the author has looked at it. */
   def broken(space: Workspace): Boolean = Try(PluginWriting.default.unfinished(space.folder)).getOrElse(false)
-  /** The author takes the files as they are. */
-  def accept(space: Workspace): Unit = PluginWriting.default.settle(space.folder)
+  /** The saves that did not end, each by its own name. */
+  def failures(space: Workspace): Set[String] = Try(PluginWriting.default.left(space.folder)).getOrElse(Set.empty)
+  /** The author takes the files as they are after the saves that were `seen`. False when another one failed since. */
+  def accept(space: Workspace, seen: Set[String]): Boolean =
+    PluginWriting.default.settle(space.folder, seen)
+    !broken(space)
 
   /** Puts back what was there before these steps. The folders that they made go too when nothing else is in them. Right:
     * folders that should be there or gone and are not.
     */
   def undo(space: Workspace, steps: Vector[Step], disk: Disk = Disk, expected: String => Option[Option[Array[Byte]]] = _ => None): Either[Trouble, Vector[String]] =
     apply(space, steps.reverse.map(step => step.name -> step.before), disk, expected).map { _ =>
-      (steps.reverse.flatMap(removed(_, disk)) ++ steps.reverse.flatMap(_.cleared.back(disk))).map(space.folder.relativize(_).toString)
+      (steps.reverse.flatMap(removed(_, disk)) ++ steps.reverse.flatMap(_.cleared.back(disk))).map(placed(space, _))
     }
 
   /** Looks for everything that can be known before the first file changes. */
@@ -199,11 +209,11 @@ object Saving:
             .map((path, dir) => path -> Option.when(dir)(identity(path)))).toEither.left.map(error => s"Cannot look into \"$name\": ${InBackground.message(error)}")
           // A file may take the place of a folder when everything in the folder is deleted at the same time.
           _ <- if !folder then Right(()) else if after.isEmpty then Left(s"\"$name\" is a folder.")
-            else stranger(inside.map(_._1)).map(other => s"\"$name\" is a folder, and \"${space.folder.relativize(other)}\" in it would be lost. Move it away first.").toLeft(())
+            else stranger(inside.map(_._1)).map(other => s"\"$name\" is a folder, and \"${placed(space, other)}\" in it would be lost. Move it away first.").toLeft(())
           _ <- if after.isEmpty then Right(()) else parents(file).collectFirst {
             case dir if written.contains(dir) => s"\"${written(dir)}\" cannot be a file and a folder."
             case dir if Files.exists(dir, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) && !gone(dir) =>
-              s"\"${space.folder.relativize(dir)}\" is a file, so \"$name\" cannot be inside it."
+              s"\"${placed(space, dir)}\" is a file, so \"$name\" cannot be inside it."
           }.toLeft(())
           before <- if folder || !Files.exists(file, LinkOption.NOFOLLOW_LINKS) then Right(None)
             else Try(Option(Files.readAllBytes(file))).toEither.left.map(error => s"Cannot read \"$name\": ${InBackground.message(error)}")

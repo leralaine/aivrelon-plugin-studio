@@ -3,4 +3,4 @@
 release/
 .tools/
 .DS_Store
-.sync-*/
+.sync-*

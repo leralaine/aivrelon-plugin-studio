@@ -68,6 +68,26 @@ object Ai:
     }
     prefs.put("servers", all.toString)
 
+  /** The servers of the person. Two Studios may change them at the same moment, so whoever changes them, or their keys,
+    * does it alone and with the newest list.
+    */
+  final class Registry(prefs: Preferences, lock: java.nio.file.Path):
+    def load(): Vector[Server] = Ai.load(prefs)
+    /** Not for the thread of the window: another Studio may need a moment for the store of the system. */
+    def change[A](work: Vector[Server] => (Vector[Server], A)): A = Ai.synchronized {
+      java.nio.file.Files.createDirectories(lock.getParent)
+      Using.resource(java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) { channel =>
+        channel.lock()
+        prefs.sync()
+        val before = Ai.load(prefs)
+        val (after, result) = work(before)
+        if after != before then
+          Ai.save(prefs, after)
+          prefs.flush()
+        result
+      }
+    }
+
   /** Writing a plugin may take very long, so only a program that has said nothing for this long is stopped. */
   val silence: FiniteDuration = 20.minutes
   /** Nothing runs longer than this, whatever it says. */

@@ -25,7 +25,7 @@ case class TryRequest(
 enum TryOutcome:
   case Installed, Declined
 
-  /** A newer version of the same folder went first, so this one was not needed. */
+  /** This one was not needed: a newer version of the same folder went first, or Plugin Studio took it back in time. */
   case Superseded
   case Failed(reason: String)
 
@@ -97,15 +97,19 @@ final class PluginTry(home: Path):
               throw error
         finally Problems.ignore("An unfinished request has a name that nobody reads")(Files.deleteIfExists(temp))
 
-  /** The files in which this request may lie. */
+  /** The files in which this request may lie. The one for older programs is shared: another request may take its place
+    * at any moment.
+    */
   private def files(request: TryRequest): Vector[Path] =
+    own(request) ++ Option.when(holds(older.resolve(request.id), request))(older.resolve(request.id))
+  private def own(request: TryRequest): Vector[Path] =
     val end = s"@${request.route}"
-    val own = names(requests).filter { file =>
+    names(requests).filter { file =>
       val name = file.getFileName.toString
       name.startsWith(request.id + "@") && name.endsWith(end)
     }
-    val old = older.resolve(request.id)
-    own ++ Option.when(Try(Files.readString(old).trim).toOption.contains(request.folder.toString))(old)
+  private def holds(file: Path, request: TryRequest): Boolean =
+    Try(Files.readString(file).trim).toOption.contains(request.folder.toString)
   private def names(place: Path): Vector[Path] =
     if !Files.isDirectory(place, LinkOption.NOFOLLOW_LINKS) then Vector.empty
     else Using.resource(Files.list(place))(_.iterator().asScala.toVector)
@@ -128,7 +132,17 @@ final class PluginTry(home: Path):
       Files.move(copy, gone, StandardCopyOption.ATOMIC_MOVE)
       Problems.ignore("It is deleted after a day")(PluginStore.delete(gone))
     // Nobody can do anything with what is left of them now.
-    files(request).foreach(file => Problems.ignore("aivrelon drops it")(Files.deleteIfExists(file)))
+    own(request).foreach(file => Problems.ignore("aivrelon drops it")(Files.deleteIfExists(file)))
+    // Taken first and then read, so what is deleted is never the request of somebody else.
+    val shared = older.resolve(request.id)
+    if holds(shared, request) then
+      claim(shared).foreach { taken =>
+        Problems.ignore("aivrelon drops it") {
+          // Without replacing: a still newer one may be there already.
+          if !holds(taken, request) && Files.notExists(shared) then Files.move(taken, shared)
+          else Files.deleteIfExists(taken)
+        }
+      }
 
   /** An aivrelon that takes a request takes it soon. */
   private def forgetCopies(now: Instant): Unit =
@@ -139,8 +153,15 @@ final class PluginTry(home: Path):
       ).foreach(PluginStore.delete)
     }
 
-  /** Plugin Studio does not want this request any more. When nobody can tell, it does not either. */
-  def withdrawn(request: TryRequest): Boolean = request.route.nonEmpty && !Files.notExists(stop(request.route))
+  /** Plugin Studio does not want this request any more. When nobody can tell, it does not either. One that waited for
+    * half a day behind a question is over too: its stop is kept for a whole day, so it is never missed.
+    */
+  def withdrawn(request: TryRequest, now: Instant = Instant.now()): Boolean =
+    request.turn < now.minusSeconds(12 * 60 * 60).toEpochMilli ||
+      stopped(request.route)
+
+  /** Nothing of this route is wanted any more. Another Plugin Studio may have said so. */
+  def stopped(route: String): Boolean = route.nonEmpty && !Files.notExists(stop(route))
   private def stop(route: String): Path = outcomes.resolve(PluginTry.stopMark + "@" + route)
 
   /** aivrelon says what became of a request. */
@@ -213,10 +234,10 @@ final class PluginTry(home: Path):
           }.toOption.flatten
           Files.deleteIfExists(taken)
           found.filter(request =>
-            request.folder.isAbsolute && Files.isDirectory(request.folder) && !withdrawn(request)
+            request.folder.isAbsolute && Files.isDirectory(request.folder) && !withdrawn(request, now)
           )
         }
-    }
+    }.sortBy(_.turn)
 
   /** Only one program gets the file, and nobody writes to it any more. */
   private def claim(file: Path): Option[Path] =
@@ -243,10 +264,21 @@ final class PluginTry(home: Path):
   private def speaker(program: Path): String =
     java.util.UUID.nameUUIDFromBytes(program.toRealPath().toString.getBytes("UTF-8")).toString
 
-  /** Another one stands under this path when this is not the same any more. */
+  /** Another one stands under this path when this is not the same any more: its launcher or anything of the program
+    * itself, which an update may replace without the launcher.
+    */
   def version(program: Path): String =
-    val info = Files.readAttributes(program, classOf[java.nio.file.attribute.BasicFileAttributes])
-    s"${info.lastModifiedTime} ${info.size}"
+    def mark(file: Path): String =
+      val info = Files.readAttributes(file, classOf[java.nio.file.attribute.BasicFileAttributes])
+      s"${file.getFileName} ${info.lastModifiedTime} ${info.size} ${info.fileKey}"
+    val real = program.toRealPath()
+    // Where jpackage puts the program on a Mac, on Linux and on Windows.
+    val parts = Vector("../app", "../lib/app", "app").map(real.getParent.resolve(_).normalize).filter(
+      Files.isDirectory(_)
+    ).flatMap(place => Using.resource(Files.list(place))(_.iterator().asScala.toVector)).filter(file =>
+      Files.isRegularFile(file) && Vector(".jar", ".cfg").exists(file.getFileName.toString.endsWith)
+    )
+    java.util.UUID.nameUUIDFromBytes((real +: parts.sorted).map(mark).mkString("\n").getBytes("UTF-8")).toString
   def app: Option[Path] =
     Try(Path.of(Files.readString(location).trim)).toOption.filter(path => path.isAbsolute && Files.isRegularFile(path))
 

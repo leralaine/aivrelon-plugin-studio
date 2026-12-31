@@ -38,7 +38,7 @@ object Assistant:
     else s"${text.take(limit / 2)}\n(… ${text.length - limit / 2 * 2} characters are left out here …)\n${text.takeRight(limit / 2)}"
 
   def prompt(request: String, workspace: Option[Snapshot], earlier: Vector[String], report: Option[String], port: Option[PortSource] = None): String =
-    val cut = Option.when(workspace.exists(!_.whole))(s"(The plugin has more files than the ${Workspace.maxFiles} listed here. Say so when it matters.)")
+    val cut = Option.when(workspace.exists(!_.whole))(s"(The plugin has more files than the ${Workspace.maxFiles} listed here, or some that cannot be read. Say so when it matters.)")
     val shown = cut.toVector ++ workspace.toVector.flatMap(_.files).map {
       case (name, FileState.Shown(text, _)) => s"=== FILE: $name ===\n$text\n$fileEnd"
       case (name, FileState.Hidden(reason)) => s"($name is not shown: $reason Do not change or delete it.)"

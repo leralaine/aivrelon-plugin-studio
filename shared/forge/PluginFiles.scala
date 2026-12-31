@@ -2,7 +2,6 @@ package forge
 
 import java.nio.file.*
 import java.nio.file.attribute.BasicFileAttributes
-import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
 
@@ -15,31 +14,44 @@ final case class PluginFiles(
   whole: Boolean,
   /** Different for every installation. */
   generation: String,
-  files: Map[String, String]
+  /** As they were installed. */
+  files: Map[String, String],
+  /** Programs that were changed later and that the user agreed to as they were then. */
+  agreed: Map[String, String] = Map.empty
 )
 
 object PluginFiles:
   val name = ".aivrelon-installed"
 
-  /** Data of the plugin that the new version has a file of its own for. */
+  /** Data of the plugin that the new version has a file of its own for, and programs that did not come with it. */
   val aside = ".old-data"
 
   def read(folder: Path): Option[PluginFiles] = Try {
     val lines = Files.readAllLines(folder.resolve(name)).asScala.toVector
     val Array(kind, generation) = lines.head.split(" ", 2): @unchecked
-    PluginFiles(
-      kind == "whole",
-      generation,
-      lines.tail.filter(_.nonEmpty).map(line =>
-        java.net.URLDecoder.decode(line.drop(65), "UTF-8") -> line.take(64)
+    def parse(part: Vector[String]) =
+      part.filter(_.nonEmpty).map(line =>
+        java.net.URLDecoder.decode(line.drop(65), "UTF-8") -> line.take(64).trim
       ).toMap
-    )
+    val (files, agreed) = lines.tail.span(_.nonEmpty)
+    PluginFiles(kind == "whole", generation, parse(files), parse(agreed))
   }.toOption
 
-  /** Lists what is in the folder now. Returns the seal: it tells whether the list itself is still the same. */
-  def write(folder: Path, whole: Boolean): String =
-    val lines = walk(folder).map((path, file) => s"${digest(file)} ${java.net.URLEncoder.encode(path, "UTF-8")}")
-    val text = (s"${if whole then "whole" else "adopted"} ${java.util.UUID.randomUUID}" +: lines).mkString("\n")
+  /** What is in the folder now, without what was put aside. */
+  def scan(folder: Path): Map[String, String] =
+    walk(folder).filterNot((path, _) => putAside(path)).map((path, file) => path -> digest(file)).toMap
+
+  /** Writes the list. Returns the seal: it tells whether the list itself is still the same. */
+  def record(
+    folder: Path,
+    files: Map[String, String],
+    whole: Boolean = true,
+    agreed: Map[String, String] = Map.empty
+  ): String =
+    def lines(part: Map[String, String]) =
+      part.toVector.sorted.map((path, sum) => s"${sum.padTo(64, ' ')} ${java.net.URLEncoder.encode(path, "UTF-8")}")
+    val head = s"${if whole then "whole" else "adopted"} ${java.util.UUID.randomUUID}"
+    val text = ((head +: lines(files)) ++ ("" +: lines(agreed))).mkString("\n")
     val temp = Files.createTempFile(folder, ".aivrelon-", ".tmp")
     try
       Files.writeString(temp, text)
@@ -47,38 +59,99 @@ object PluginFiles:
     finally Files.deleteIfExists(temp)
     digest(folder.resolve(name))
 
-  /** The programs of the plugin are those that were there when the user agreed. Its data may change. */
-  def intact(folder: Path, manifest: PluginManifest, seal: String): Boolean =
-    Try(digest(folder.resolve(name))).toOption.contains(seal) && read(folder).exists(
-      _.files.filter((path, _) => code(path) || manifest.main.contains(path) || manifest.jar.contains(path)).forall(
-        (path, was) => Try(known(folder.resolve(path))).toOption.contains(was)
-      )
+  /** Nobody knows what came with the plugin and what it made since: the list begins with what is there. */
+  def adopt(folder: Path): String = record(folder, scan(folder), whole = false)
+
+  /** The user agreed to the programs as they are now. What was installed stays known, so what differs from it is still
+    * nothing that the next version may throw away.
+    */
+  def agree(folder: Path, manifest: PluginManifest): String = read(folder).fold(adopt(folder)) { was =>
+    record(
+      folder,
+      was.files,
+      was.whole,
+      all(folder, manifest).filter((path, sum) => !was.files.get(path).contains(sum))
     )
+  }
+
+  /** The programs of the plugin are those that were there when the user agreed. Its data may change. The files are read
+    * every time: a time and a size can be put back.
+    */
+  def intact(folder: Path, manifest: PluginManifest, seal: String): Boolean =
+    sealedBy(folder, seal) && read(folder).exists { was =>
+      programs(folder, manifest).forall((path, now) => was.agreed.get(path).orElse(was.files.get(path)).contains(now))
+    }
+
+  /** The list itself is the one that aivrelon wrote. */
+  def sealedBy(folder: Path, seal: String): Boolean = Try(digest(folder.resolve(name))).toOption.contains(seal)
+
+  private def all(folder: Path, manifest: PluginManifest): Map[String, String] =
+    programs(folder, manifest) ++ strangers(folder, manifest).map(path => path -> digest(folder.resolve(path)))
+
+  /** One word for the programs as they are at this moment, those that somebody added included. */
+  def look(folder: Path, manifest: PluginManifest): String =
+    java.util.UUID.nameUUIDFromBytes(all(folder, manifest).toVector.sorted.mkString("\n").getBytes("UTF-8"))
+      .toString
+
+  /** The programs that this list and plugin.json know, with what they hold now; "-" for one that is gone. */
+  private def programs(folder: Path, manifest: PluginManifest): Map[String, String] =
+    val known = read(folder).fold(walk(folder).map(_._1).filterNot(putAside))(was =>
+      (was.files.keySet ++ was.agreed.keySet).toVector
+    )
+    val starts = entries(manifest)
+    (known.filter(path => code(path) || starts(path)) ++ starts).distinct.map(path =>
+      path -> Try(digest(folder.resolve(path))).getOrElse("-")
+    ).toMap
+
+  /** Programs beside the one that starts which came neither with the plugin nor were there when the user agreed. A
+    * plugin may have written them itself, so they do not switch it off, but the user can see them.
+    */
+  def strangers(folder: Path, manifest: PluginManifest): Vector[String] =
+    read(folder).filter(_.whole).toVector.flatMap { was =>
+      entries(manifest).filter(_ != PluginManifest.fileName).map(path => folder.resolve(path).getParent).toVector
+        .distinct.filter(Files.isDirectory(_)).flatMap(beside =>
+          Using.resource(Files.list(beside))(_.iterator().asScala.toVector)
+        ).filter(Files.isRegularFile(_)).map(file => folder.relativize(file).toString.replace('\\', '/'))
+        .filter(path => code(path) && !was.files.contains(path) && !was.agreed.contains(path)).sorted
+    }
+
+  /** What lies aside from the versions before. */
+  def spared(folder: Path): Vector[String] =
+    val place = folder.resolve(aside)
+    if Files.isDirectory(place, LinkOption.NOFOLLOW_LINKS) then walk(place, links = true).map(_._1) else Vector.empty
 
   /** Brings the data of the plugin from the installed folder into the new one, before anything is replaced. Nothing of
-    * the old folder changes, so it can return as it was.
+    * the old folder changes, so it can return as it was. Of its programs nothing comes to a place where it would run:
+    * one that did not come with the version before, or was changed since, is put aside. `manifests` are the old and the
+    * new one: what they start is a program, whatever it is called.
     */
-  def keep(old: Path, next: Path): Unit = if Files.isDirectory(old, LinkOption.NOFOLLOW_LINKS) then
-    // Of a version without a full list nobody knows which files were data.
-    val before = read(old).filter(_.whole).fold(Map.empty[String, String])(_.files)
-    walk(old, links = true).foreach { (path, file) =>
-      val link = Files.isSymbolicLink(file)
-      val now = if link then "link" else digest(file)
-      val target = next.resolve(path)
-      val theirs = Files.exists(target, LinkOption.NOFOLLOW_LINKS)
-      val program = code(path) && (before.contains(path) || before.isEmpty)
-      if !before.get(path).contains(now) && !program then
-        if !theirs && Try(bring(file, target)).isSuccess then ()
-        else if theirs && !link && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && digest(target) == now then
-          ()
+  def keep(old: Path, next: Path, manifests: Vector[PluginManifest]): Unit =
+    if Files.isDirectory(old, LinkOption.NOFOLLOW_LINKS) then
+      val list = read(old)
+      // Of a version without a full list nobody knows which files were data.
+      val before = list.filter(_.whole).fold(Map.empty[String, String])(_.files)
+      val starts = manifests.flatMap(entries).toSet
+      walk(old, links = true).filterNot((path, _) => records(path)).foreach { (path, file) =>
+        val link = Files.isSymbolicLink(file)
+        val now = if link then "link" else digest(file)
+        val target = next.resolve(path)
+        val theirs = Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+        def same = theirs && !link && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && digest(target) == now
+        val put = next.resolve(aside).resolve(path)
+        if putAside(path) then spare(target, file, now)
+        else if before.get(path).contains(now) || same then ()
+        else if code(path) || starts(path) then
+          // The program itself was never data.
+          if !(starts(path) && list.exists(_.files.get(path).contains(now))) then spare(put, file, now)
+        else if !theirs && Try(bring(file, target)).isSuccess then ()
         // The author did not touch this file, the plugin did.
         else if theirs && before.contains(path) && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) &&
           digest(target) == before(path)
         then
           Files.delete(target)
           bring(file, target)
-        else spare(next.resolve(aside).resolve(path), file, now)
-    }
+        else spare(put, file, now)
+      }
 
   @scala.annotation.tailrec
   private def spare(wanted: Path, file: Path, now: String, count: Int = 1): Unit =
@@ -92,6 +165,16 @@ object PluginFiles:
     if Files.isSymbolicLink(file) || Try(Files.createLink(target, file)).isFailure then
       Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS)
     ()
+
+  private def putAside(path: String): Boolean = path.startsWith(aside + "/")
+
+  /** Where the version before came from says nothing about the next one. */
+  private val records = Set(PluginSource.recordFile, ".package.json")
+
+  /** What plugin.json starts, and plugin.json itself. */
+  private def entries(manifest: PluginManifest): Set[String] = (manifest.main ++ manifest.jar).flatMap(path =>
+    Try(Path.of(path).normalize.toString.replace('\\', '/')).toOption
+  ).toSet + PluginManifest.fileName
 
   /** What a computer runs, by the name of the file. */
   private def code(path: String): Boolean =
@@ -124,7 +207,9 @@ object PluginFiles:
     "so",
     "dylib",
     "node",
-    "wasm"
+    "wasm",
+    "pyc",
+    "pyd"
   )
 
   private def walk(folder: Path, links: Boolean = false): Vector[(String, Path)] =
@@ -132,7 +217,7 @@ object PluginFiles:
     Files.walkFileTree(
       folder,
       new SimpleFileVisitor[Path]:
-        // What Python makes of its files by itself is neither data nor a part of the plugin.
+        // What Python makes of its files by itself is neither data nor a part of the plugin, and is never installed.
         override def preVisitDirectory(dir: Path, info: BasicFileAttributes): FileVisitResult =
           if dir.getFileName.toString == "__pycache__" then FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
         override def visitFile(file: Path, info: BasicFileAttributes): FileVisitResult =
@@ -149,14 +234,3 @@ object PluginFiles:
       Iterator.continually(input.read(buffer)).takeWhile(_ >= 0).foreach(sum.update(buffer, 0, _))
     }
     sum.digest().map(byte => f"${byte & 0xff}%02x").mkString
-
-  /** The list of plugins is read often, and most files are as they were. */
-  private val seen = ConcurrentHashMap[Path, (String, String)]()
-  private def known(file: Path): String =
-    val info = Files.readAttributes(file, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS)
-    val stamp = s"${info.lastModifiedTime} ${info.size} ${info.fileKey}"
-    Option(seen.get(file)).filter(_._1 == stamp).fold {
-      val now = digest(file)
-      seen.put(file, stamp -> now)
-      now
-    }(_._2)

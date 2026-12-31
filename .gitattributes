@@ -1,4 +1,5 @@
-* text=auto
+# The kit and the examples are packed as they lie here: with the same line ends on every computer.
+* text=auto eol=lf
 *.cmd text eol=crlf
 *.sh text eol=lf
 *.png binary

@@ -40,12 +40,14 @@ class LtsTest extends munit.FunSuite:
   root.test("P2-03: every save changes the stamp, also in a large plugin and within one millisecond") { dir =>
     val space = Workspace.create(dir, "a")(Kit.addStarter)
     (1 to 700).foreach(n => Files.writeString(space.folder.resolve(f"f$n%03d.txt"), "x"))
+    // Windows does not number its files, so there only the contents tell such a save.
+    val numbered = Files.readAttributes(space.folder, classOf[java.nio.file.attribute.BasicFileAttributes]).fileKey != null
     val stamps = (1 to 700 by 50).map { n =>
       val one = space.folder.resolve(f"f$n%03d.txt")
       val time = Files.getLastModifiedTime(one)
       space.write(f"f$n%03d.txt", "y")
       Files.setLastModifiedTime(one, time)
-      space.stamp
+      if numbered then space.stamp else space.look(true)
     }
     assertEquals(stamps.distinct.size, stamps.size)
   }
@@ -134,7 +136,12 @@ class LtsTest extends munit.FunSuite:
     assert(Saving.broken(space))
     val copied = Try(forge.PluginTry(house.resolve(".aivrelon")).request("a", space.folder))
     assert(copied.failed.toOption.exists(_.getMessage.contains("could not finish saving")), copied.toString)
-    Saving.accept(space)
+    val shown = Saving.failures(space)
+    // Another save fails after the question was put: the answer is not about that one.
+    forge.PluginWriting.default.during[Unit](space.folder, _ => false)(())
+    assertEquals(Saving.accept(space, shown), false)
+    assert(Saving.broken(space))
+    assertEquals(Saving.accept(space, Saving.failures(space)), true)
     assert(!Saving.broken(space))
   }
   root.test("P1-02: paths that cannot go together are refused before the first file") { dir =>
@@ -168,12 +175,13 @@ class LtsTest extends munit.FunSuite:
     val space = Workspace.create(dir, "a")(Kit.addExample("todo-list", _))
     val seen = Some(space.snapshot)
     val plugin = space.read("plugin.json").toOption.get
-    // A computer without python3: the name that is shown is the one that starts.
-    def locate(name: String) = Option.when(name != "python3")("/bin/" + name)
+    // A computer without the first name of Python: the one that is shown is the one that starts.
+    val (first, second) = if PlatformTools.windows then ("py", "python") else ("python3", "python")
+    def locate(name: String) = Option.when(name != first)("/bin/" + name)
     def starts(raw: String, now: String = plugin) = Assistant.manifest(Assistant.parse(raw, seen).fold(fail(_), identity), Some(now), name => Files.exists(space.folder.resolve(name)))
       .flatMap(found => PluginCheck.starts(space.folder, found.fold(problems => fail(problems.mkString), identity), locate)).map(_.fold(fail(_), identity))
     val main = space.folder.resolve("main.py").toString
-    assertEquals(starts(file("notes.txt", "x")), Some(Vector("/bin/python", main)))
+    assertEquals(starts(file("notes.txt", "x")), Some(Vector("/bin/" + second, main)))
     assertEquals(starts(file("plugin.json", plugin.replaceFirst("\\{", """{"runtime":["sh","-c","echo a b"],"""))), Some(Vector("/bin/sh", "-c", "echo a b", main)))
     assertEquals(PluginScript.shown(Vector("/bin/sh", "-c", "echo a b", "")), "/bin/sh -c \"echo a b\" \"\"")
     assertEquals(PluginScript.shown(Vector("a\u202eb\r")), "\"a\\u202eb\\u000d\"")
@@ -324,17 +332,21 @@ class LtsTest extends munit.FunSuite:
   }
   root.test("P1-06: what Try takes and a package leaves out is named") { dir =>
     val space = Workspace.create(dir, "a")(folder => Kit.addStarter(folder))
-    assertEquals(space.leftOut, Vector.empty)
+    assertEquals(space.leftOut, Right(Vector.empty))
     Vector(".config.json", "sub/.data/one.txt", "sub/.data/two.txt", "node_modules/x/y.js", ".gitignore", ".git/config").foreach { name =>
       Files.createDirectories(space.folder.resolve(name).getParent)
       Files.writeString(space.folder.resolve(name), "x")
     }
-    assertEquals(space.leftOut, Vector(".config.json", ".gitignore", "node_modules/", "sub/.data/"))
+    assertEquals(space.leftOut, Right(Vector(".config.json", ".gitignore", "node_modules/x/y.js", "sub/.data/one.txt", "sub/.data/two.txt")))
+    // The rules are named when the plugin reads them.
+    Files.writeString(space.folder.resolve("main.py"), "open('AGENTS.md')")
+    assert(space.leftOut.exists(_.contains("AGENTS.md")) && !space.leftOut.exists(_.contains("CLAUDE.md")))
+    Files.delete(space.folder.resolve("main.py"))
     // What aivrelon installs is also what is watched.
     val before = space.look(true)
     Files.writeString(Files.createDirectories(space.folder.resolve("__pycache__")).resolve("a.pyc"), "x")
     Files.writeString(space.folder.resolve(".config.tmp"), "x")
-    assertEquals(space.look(true).digest.get.keySet -- before.digest.get.keySet, Set("__pycache__/a.pyc", ".config.tmp"))
+    assertEquals(space.look(true).digest.get.keySet -- before.digest.get.keySet, Set(".config.tmp"))
   }
   root.test("P2-04: resources beside the code of a neighbour stay with it, and code that is too large is not missing") { dir =>
     def write(name: String, text: String) =
@@ -418,7 +430,7 @@ class LtsTest extends munit.FunSuite:
       override def make(folder: Path) = throw java.io.IOException("no more folders")
     val trouble = Saving(space, wanted, stuck).left.toOption.get
     assertEquals(trouble.lost, Vector("sub/deep/x"))
-    assertEquals(trouble.gone.toSet, Set("sub", s"sub${java.io.File.separator}deep"))
+    assertEquals(trouble.gone.toSet, Set("sub", "sub/deep"))
     assert(trouble.text.contains("could not be made again"), trouble.text)
     assertEquals(Files.readString(trouble.kept.get.resolve("sub/deep/x")), "x")
   }
@@ -617,12 +629,17 @@ class LtsTest extends munit.FunSuite:
   root.test("P1-06: settings of other tools are named too, and nothing new is left out in silence") { dir =>
     val space = Workspace.create(dir, "a")(folder => Kit.addStarter(folder))
     Files.writeString(Files.createDirectories(space.folder.resolve(".vscode")).resolve("config.json"), "{}")
-    assertEquals(space.leftOut, Vector(".vscode/"))
-    assertEquals(space.pack(dir.resolve("a.aivplugin"), Some(space.leftOut)), Right(()))
+    val known = space.leftOut.toOption
+    assertEquals(known, Some(Vector(".vscode/config.json")))
+    assertEquals(space.pack(dir.resolve("a.aivplugin"), known), Right(()))
     Files.writeString(space.folder.resolve(".later"), "x")
-    assert(space.pack(dir.resolve("b.aivplugin"), Some(Vector(".vscode/"))).left.exists(_.contains(".later")))
+    assert(space.pack(dir.resolve("b.aivplugin"), known).left.exists(_.contains(".later")))
+    Files.delete(space.folder.resolve(".later"))
+    // A new file in a folder that was agreed to is new all the same.
+    Files.writeString(space.folder.resolve(".vscode/tasks.json"), "{}")
+    assert(space.pack(dir.resolve("b.aivplugin"), known).left.exists(_.contains(".vscode/tasks.json")))
     assert(!Files.exists(dir.resolve("b.aivplugin")))
-    // Only what Studio itself is writing is no change; another program may use a similar name.
+    // What aivrelon does not install, because it is half written, is no change.
     val before = space.look(true)
     Files.writeString(space.folder.resolve(".aivrelon-cache.tmp"), "x")
     assert(before.differs(space.look(true)))
@@ -635,19 +652,109 @@ class LtsTest extends munit.FunSuite:
     val look = Files.createDirectories(dir.resolve("look/resources/themes"))
     Files.writeString(dir.resolve("look/build.gradle"), "")
     Files.writeString(look.resolve("Look.theme.json"), """{"name":"Look","dark":true,"ui":{}}""")
-    assertEquals(Porting.read(dir).neighbours, Vector(Neighbour("look", 0, 1, false)))
+    Files.writeString(Files.createDirectories(dir.resolve("plain/resources")).resolve("more.properties"), "a=b")
+    assertEquals(Porting.read(dir).neighbours, Vector(Neighbour("look", 0, 1, false), Neighbour("plain", 0, 1, false)))
+    // One that was chosen still says what is in it.
+    assertEquals(Porting.read(dir, Set("look")).taken, Vector(Neighbour("look", 0, 1, false)))
+    Files.writeString(dir.resolve("look/resources/LICENSE"), "MIT License\n")
     assertEquals(Neighbour("look", 0, 1, false).title, "look (1 resource)")
-    assert(Porting.read(dir, Set("look")).report.manifest.exists(_.contains("\"Look\"")))
+    val chosen = Porting.read(dir, Set("look")).report
+    assert(chosen.manifest.exists(_.contains("\"Look\"")))
     // The licence of the repository may be about something else, and there may be two of them.
     Files.deleteIfExists(dir.resolve("plugins/marks/LICENSE"))
     Files.writeString(dir.resolve("LICENSE"), "MIT License\n")
     Files.writeString(dir.resolve("LICENSE.other"), "Apache License\nVersion 2.0\n")
+    // That of another module is only a candidate too, and it is said where it lies.
+    val both = Porting.read(dir, Set("look")).report
+    if !both.licenceFrom.contains("LICENSE") then
+      assert(both.licenceFrom.exists(from => from.contains("look/resources/LICENSE") && from.contains("check that it holds")), both.licenceFrom.toString)
     val source = Porting.read(dir)
     assume(source.report.licenceFrom.nonEmpty, "the sample has a licence of its own")
     assert(source.report.text.contains("check that it holds for this plugin"), source.report.text)
     assert(source.report.licence.exists(_.contains(" or ")), source.report.licence.toString)
     Porting.remember(dir, source.report)
     assert(Porting.reminder(dir).exists(_.contains("check that it holds")), Porting.reminder(dir).toString)
+  }
+  root.test("P1-01: what another program writes while a file is replaced is never lost") { dir =>
+    val space = Workspace.create(dir, "a")(Kit.addStarter)
+    val path = Files.writeString(space.folder.resolve("a.txt"), "first")
+    val stop = java.util.concurrent.atomic.AtomicBoolean()
+    def text = Try(Files.readString(path)).toOption
+    // The other program writes its version, waits a moment and notes what stands in its place then.
+    @volatile var followed = Vector.empty[(String, String)]
+    val other = Thread.ofPlatform.start { () =>
+      var number = 0
+      while !stop.get do
+        number += 1
+        val mine = s"theirs $number"
+        val temp = Files.writeString(space.folder.resolve("other.tmp"), mine)
+        if Try(Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)).isSuccess then
+          Thread.sleep(2)
+          text.filter(_.startsWith("ours")).foreach(now => followed :+= mine -> now)
+    }
+    // Studio replaces only what it has read before.
+    val read = scala.collection.mutable.HashMap.empty[String, String]
+    try (1 to 1500).foreach { number =>
+      for before <- text; _ <- space.write("a.txt", s"ours $number", bytes(before)).toOption do read(s"ours $number") = before
+    }
+    finally
+      stop.set(true)
+      other.join()
+    def origin(name: String): String = if name.startsWith("ours") then origin(read(name)) else name
+    assert(followed.nonEmpty && read.nonEmpty)
+    followed.foreach((theirs, ours) => assertEquals(origin(ours), theirs))
+    assertEquals(space.stranded, Vector.empty)
+    assert(!Saving.broken(space))
+  }
+  root.test("P1-02: copies of a save are found by their folder and not by a similar name, and a plugin without plugin.json is found") { dir =>
+    val (one, two) = (Workspace.create(dir, "counter")(Kit.addStarter), Workspace.create(dir, "counter-demo")(Kit.addStarter))
+    val text = Files.readString(two.folder.resolve("plugin.json"))
+    object dying extends Saving.Disk:
+      override def write(in: Workspace, file: Path, bytes: Array[Byte], expected: Option[Array[Byte]]) =
+        if expected.isEmpty then
+          Files.delete(in.folder.resolve("plugin.json"))
+          throw java.io.IOException("the disk is gone")
+        super.write(in, file, bytes, expected)
+    val trouble = Saving(two, Vector("plugin.json" -> bytes("{}"), "two.txt" -> bytes("2")), dying).left.toOption.get
+    assertEquals(trouble.lost, Vector("plugin.json"))
+    assertEquals(Saving.unfinished(one), Vector.empty)
+    assertEquals(Saving.unfinished(two), trouble.kept.toVector)
+    assert(Saving.earlier(two).contains(two.folder.toString) && Saving.earlier(two).contains(trouble.kept.get.toString))
+    assertEquals(Workspace.list(dir).toSet, Set(one.folder, two.folder))
+    Files.writeString(two.folder.resolve("plugin.json"), text)
+    Saving.accept(two, Saving.failures(two))
+    assert(!Workspace.isPlugin(Files.createDirectories(dir.resolve("nothing"))))
+  }
+  root.test("P2-02: only two whole looks prove that a result is still about these files") { dir =>
+    val space = Workspace.create(dir, "a")(Kit.addStarter)
+    val (whole, shallow) = (space.look(true), space.look(false))
+    assert(whole.proves(space.look(true)))
+    assert(!whole.differs(shallow) && !whole.proves(shallow) && !shallow.proves(whole))
+  }
+  root.test("P1-01: what is told about a file that is not shown and its digest are about the same bytes") { dir =>
+    val space = Workspace.create(dir, "a")(Kit.addStarter)
+    val path = space.folder.resolve("a.png")
+    Files.write(path, Array[Byte](1, -1, 2))
+    assertEquals(space.print("a.png").map(_.shown), Some(false))
+    Files.writeString(path, "my notes")
+    assertEquals(space.print("a.png").map(_.shown), Some(true))
+  }
+  root.test("P2-05: two Studios that change their servers at once lose none, and a key goes with the last server") { dir =>
+    val prefs = java.util.prefs.Preferences.userRoot().node("aivrelon-studio-test/servers/settings/" + java.util.UUID.randomUUID)
+    try
+      val studios = Vector.fill(2)(Ai.Registry(prefs, dir.resolve("lock")))
+      val all = (1 to 20).toVector.map(number => Ai.Server(s"Server $number", "http://127.0.0.1:1/v1", "m"))
+      val threads = all.zipWithIndex.map((server, index) => Thread.ofPlatform.start(() => studios(index % 2).change(now => (now :+ server, ()))))
+      threads.foreach(_.join())
+      assertEquals(Ai.load(prefs).toSet, all.toSet)
+    finally prefs.removeNode()
+  }
+  root.test("P2-06: exactly as many files as Studio shows are all of them") { dir =>
+    val space = Workspace(Files.createDirectories(dir.resolve("a")))
+    (1 to Workspace.maxFiles).foreach(number => Files.writeString(space.folder.resolve(s"$number.txt"), "x"))
+    assert(space.snapshot.whole && space.files.size == Workspace.maxFiles)
+    Files.writeString(space.folder.resolve("more.txt"), "x")
+    assert(!space.snapshot.whole && space.files.size == Workspace.maxFiles)
   }
   test("P3: what is cut from a request says so, and the end of a report stays") {
     val report = "start" + "x" * 20000 + "the reason"

@@ -24,6 +24,16 @@ object CatalogNetwork:
     def archive(repository: String, ref: String, into: Path): Option[String] =
       PluginRepositories.fetchArchive(repository, ref, into)
 
+/** One thing that a plugin starts. `kind`: "main" and "class" start by themselves, "run" when the user calls it. */
+case class PluginStart(kind: String, parts: Vector[String]):
+  def words: String = kind match
+    case "main" =>
+      val program = Option.when(parts.size == 1)(PluginScript.programs(parts.head).headOption).flatten
+      PluginScript.shown(program.toVector ++ parts) + " (by itself, in the folder of the plugin)"
+    case "class" =>
+      s"the class ${parts.head} of ${PluginScript.shown(parts.tail)} (by itself, inside aivrelon with full access)"
+    case _ => PluginScript.shown(parts)
+
 /** Brings a plugin of the catalog from its package or its folder: download, digest, package, plugin.json, API, system,
   * and whether the plugin asks for no more than the catalog showed the user. Nothing is installed here: the caller
   * hands the folder to `PluginStore.prepare` and `install`, so a failure at any step leaves the installed version as it
@@ -45,10 +55,14 @@ object PluginDelivery:
       command.headOption
     }.flatten).distinct
 
-  /** Everything that a plugin starts, argument by argument: for the decision whether the user agreed to it already. */
-  def starts(manifest: PluginManifest): Vector[Vector[String]] =
-    manifest.commands.collect { case PluginCommand(_, _, _, _, PluginAction.Run(command)) => command } ++
-      manifest.main.map(manifest.runtime :+ _) ++ manifest.entryClass.map(Vector("class", _))
+  /** Everything that a plugin starts, argument by argument and with what starts it: for the decision whether the user
+    * agreed to it already. A command that the user calls is another thing than the same program that starts by itself.
+    */
+  def starts(manifest: PluginManifest): Vector[PluginStart] =
+    (manifest.commands.collect { case PluginCommand(_, _, _, _, PluginAction.Run(command)) =>
+      PluginStart("run", command)
+    } ++ manifest.main.map(main => PluginStart("main", manifest.runtime :+ main)) ++
+      manifest.entryClass.map(name => PluginStart("class", Vector(name) ++ manifest.jar))).distinct
 
   /** The programs the commands of a plugin start, as the user will see them. */
   def runs(manifest: PluginManifest): Vector[String] =
@@ -71,6 +85,10 @@ object PluginDelivery:
       ) ++
       runs(manifest).filterNot(entry.runs.contains).map(command =>
         s"The plugin runs \"$command\", which the catalog does not say."
+      ) ++
+      // An older catalog does not say this.
+      entry.starts.toVector.flatMap(said => starts(manifest).filterNot(said.contains)).map(start =>
+        s"The plugin starts ${start.words}, which the catalog does not say."
       ) ++
       needs(manifest).filterNot(entry.needs.contains).map(program =>
         s"The plugin needs $program, which the catalog does not say."

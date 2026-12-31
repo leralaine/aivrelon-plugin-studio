@@ -34,10 +34,12 @@ restore() {
   done
 }
 
+# One run at a time, also while an earlier one is put back. The system lets go of the lock when its program ends.
+zmodload zsh/system || fail "Nothing was changed: this zsh cannot lock a file."
+[[ -e "$ROOT/.sync-lock" ]] || : >> "$ROOT/.sync-lock" || fail "Nothing was changed: the lock could not be made."
+zsystem flock -t 0 "$ROOT/.sync-lock" 2>/dev/null || fail "Another ./sync.sh is running. Wait for its end."
+
 for earlier in "$ROOT"/.sync-*(N/); do
-  owner="$(cat "$earlier/owner" 2>/dev/null)" || continue
-  # The number may belong to another program by now.
-  [[ "$(ps -p "$owner" -o command= 2>/dev/null)" != *sync.sh* ]] || fail "Another ./sync.sh is running. Wait for its end."
   if [[ -s "$earlier/journal" ]]; then
     (( ! CHECK )) || { print -u2 "An earlier ./sync.sh was interrupted, so the files may not fit together: run ./sync.sh"; exit 1; }
     restore "$earlier"
@@ -97,7 +99,6 @@ ${(F)missing/#/  }"
 TO="$(mktemp -d "$ROOT/.sync-XXXXXX")" || exit 2
 # A flag and not "trap - EXIT": inside a function zsh takes that for the trap of the function.
 KEEP=0
-print -r -- $$ > "$TO/owner" || { rm -rf "$TO"; fail "Nothing was changed: the copy could not be made."; }
 trap '(( KEEP )) || rm -rf "$TO"' EXIT
 PARTS=(shared/forge shared/aivrelon resources/kit resources/examples resources/styles.css resources/files.txt)
 copy() { cp -R "$@" || fail "Nothing was changed: the copy could not be made."; }

@@ -15,7 +15,18 @@ enum PluginState:
   case NeedsApproval
   case Broken(problems: Vector[PluginProblem])
 
-case class InstalledPlugin(folder: String, dir: Path, manifest: Option[PluginManifest], state: PluginState)
+/** Which installation somebody saw, and one word for its programs at that moment. What is agreed or switched later is
+  * about exactly these.
+  */
+case class PluginSeen(generation: Option[String] = None, programs: String = "")
+
+case class InstalledPlugin(
+  folder: String,
+  dir: Path,
+  manifest: Option[PluginManifest],
+  state: PluginState,
+  seen: PluginSeen = PluginSeen()
+)
 
 /** A checked copy that waits for the user's answer. */
 final class PreparedPlugin private[forge] (
@@ -28,7 +39,9 @@ final class PreparedPlugin private[forge] (
   /** Grows with the moment when a copy was begun, so an older one never takes the place of a newer one quietly. */
   private[forge] val number: Long,
   /** The installation that it was compared with. */
-  private[forge] val over: Option[String]
+  private[forge] val over: Option[String],
+  /** What was checked, file by file: the user agrees to this and to nothing that is written there later. */
+  private[forge] val files: Map[String, String]
 )
 
 /** What became of an update that needs no question. */
@@ -77,12 +90,20 @@ final class PluginWriting(home: Path):
   /** A save did not come to its end, and nobody has looked at the files since. */
   def unfinished(folder: Path): Boolean = states(folder).contains(false)
 
-  /** The author has looked at the files and takes them as they are. */
-  def settle(folder: Path): Unit = of(folder).filterNot(alive).foreach(Files.deleteIfExists(_))
+  /** The saves that did not come to their end, each by its own name. */
+  def left(folder: Path): Set[String] = of(folder).filter(Files.exists(_)).filterNot(alive).map(_.getFileName.toString)
+    .toSet
+
+  /** The author has looked at the files and takes them as they are after the saves that were `seen`. A later one is
+    * another question.
+    */
+  def settle(folder: Path, seen: Set[String]): Unit =
+    of(folder).filter(mark => seen(mark.getFileName.toString) && !alive(mark)).foreach(Files.deleteIfExists(_))
 
   private def states(folder: Path): Vector[Boolean] = of(folder).filter(Files.exists(_)).map(alive)
   private def of(folder: Path): Vector[Path] =
-    if !Files.isDirectory(marks) then Vector.empty
+    // A place that cannot be read is an error and not a folder without marks.
+    if Files.notExists(marks) then Vector.empty
     else Using.resource(Files.newDirectoryStream(marks, key(folder) + "@*"))(_.iterator().asScala.toVector)
   private def alive(mark: Path): Boolean =
     val text = Try(Files.readString(mark)).getOrElse("")
@@ -134,18 +155,31 @@ final class PluginStore(
       StandardOpenOption.CREATE,
       StandardOpenOption.WRITE
     )) { channel =>
-      Problems.ignore("Some disks know no locks; then only this program waits for itself")(channel.lock())
-      // Another aivrelon may have switched a plugin off since.
-      if prefs != null then Problems.ignore("Then what this program knows counts")(prefs.sync())
+      try channel.lock()
+      catch
+        case error: java.io.IOException =>
+          fail(s"Another aivrelon may be changing the plugins, and this one cannot make sure: ${Problems.text(error)}")
+      // Another aivrelon may have switched a plugin off since. Without its answer nothing is changed.
+      if prefs != null then
+        try prefs.sync()
+        catch
+          case error: java.util.prefs.BackingStoreException =>
+            fail(s"What is allowed to the plugins cannot be read now: ${Problems.text(error)}")
       work
     }
 
   def list: Vector[InstalledPlugin] = synchronized {
     if !Files.isDirectory(root) then Vector.empty
     else
-      Using.resource(Files.list(root))(_.iterator().asScala.toVector)
-        .filter(dir => Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) && !dir.getFileName.toString.startsWith("."))
-        .map(load).sortBy(plugin => plugin.manifest.fold(plugin.folder)(_.name).toLowerCase)
+      val all = Using.resource(Files.list(root))(_.iterator().asScala.toVector)
+      val there = all.filter(dir =>
+        Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) && !dir.getFileName.toString.startsWith(".")
+      )
+      // An interrupted installation may have left no folder of its own at all.
+      val lost = all.map(_.getFileName.toString).filter(_.startsWith(unfinished)).map(name =>
+        root.resolve(name.stripPrefix(unfinished))
+      ).filterNot(there.contains)
+      (there ++ lost).map(load).sortBy(plugin => plugin.manifest.fold(plugin.folder)(_.name).toLowerCase)
   }
 
   /** Finishes or takes back what an interrupted installation left behind. */
@@ -155,7 +189,10 @@ final class PluginStore(
       list.filter(plugin => plugin.manifest.nonEmpty && seals.get(key(plugin.folder), "").isEmpty).filter(plugin =>
         consent(plugin.folder).nonEmpty && !Files.exists(note(plugin.folder))
       ).foreach(plugin =>
-        Problems.ignore("It is tried again with the next start")(seal(plugin.folder, plugin.dir, whole = false))
+        Problems.ignore("It is tried again with the next start")(seals.put(
+          key(plugin.folder),
+          PluginFiles.adopt(plugin.dir)
+        ))
       )
       def found =
         Using.resource(Files.list(root))(_.iterator().asScala.toVector).map(dir => dir -> dir.getFileName.toString)
@@ -229,28 +266,50 @@ final class PluginStore(
       case other => other
     found match
       case _ if Files.exists(note(folder)) =>
-        val problem =
-          PluginProblem(
-            "",
-            s"Its last installation was interrupted, so it does not run. The version before it is in ${root.resolve(".old-" +
-                folder)}. Start aivrelon again to bring it back, or install the plugin again."
-          )
-        InstalledPlugin(folder, dir, found.toOption, PluginState.Broken(Vector(problem)))
-      case Left(problems)  => InstalledPlugin(folder, dir, None, PluginState.Broken(problems))
+        val problem = PluginProblem("", interrupted(folder))
+        InstalledPlugin(folder, dir, found.toOption, PluginState.Broken(Vector(problem)), seen(folder, None))
+      case Left(problems)  => InstalledPlugin(folder, dir, None, PluginState.Broken(problems), seen(folder, None))
       case Right(manifest) =>
+        // Looked at first: what somebody writes there after that is not what is shown.
+        val now = seen(folder, Some(manifest))
         val state = consent(manifest.id) match
           case Some(consent) if consent.covers(manifest) && !changed(manifest, dir) =>
             if consent.on then PluginState.On else PluginState.Off
           case _ => PluginState.NeedsApproval
-        InstalledPlugin(folder, dir, Some(manifest), state)
+        InstalledPlugin(folder, dir, Some(manifest), state, now)
+
+  private def seen(id: String, manifest: Option[PluginManifest]): PluginSeen =
+    PluginSeen(generation(id), manifest.fold("")(PluginFiles.look(root.resolve(id), _)))
+
+  /** What is wrong, and only the copies that are really there. */
+  private def interrupted(id: String): String =
+    val first = "Its last installation was interrupted, so it does not run. "
+    spare(id) match
+      case Some(before) =>
+        s"${first}The version before it is in $before. Start aivrelon again to bring it back, or install the plugin again."
+      case None =>
+        first + "There is no version before it on this computer. Install the plugin again, or remove it."
+
+  /** Why this plugin must not start at this moment, although it was found switched on before: every start looks again,
+    * also one that was put off or that follows a failure.
+    */
+  def barred(manifest: PluginManifest): Option[String] = synchronized {
+    val now = load(root.resolve(manifest.id))
+    now.state match
+      case PluginState.On if now.manifest.contains(manifest) => None
+      case PluginState.On  => Some("Another version was installed meanwhile. Open Settings → Plugins to start it.")
+      case PluginState.Off => Some("It was switched off meanwhile.")
+      case PluginState.Broken(problems) => Some(problems.mkString("\n"))
+      case PluginState.NeedsApproval    => Some(
+          "Its programs are not those that you agreed to. Look at it in Settings → Plugins before it starts again."
+        )
+  }
 
   /** Its programs are not those that the user agreed to: somebody else than aivrelon has written there. */
   def changed(manifest: PluginManifest, dir: Path): Boolean =
     val seal = seals.get(key(manifest.id), "")
     seal.nonEmpty && !PluginFiles.intact(dir, manifest, seal)
   private def seals: Preferences = prefs.node("plugins-files")
-  private def seal(id: String, dir: Path, whole: Boolean): Unit =
-    seals.put(key(id), PluginFiles.write(dir, whole))
 
   /** Which installation this is. */
   private def generation(id: String): Option[String] = PluginFiles.read(root.resolve(id)).map(_.generation)
@@ -290,7 +349,8 @@ final class PluginStore(
         if PluginManifest.read(dir) != Right(manifest) then fail("Building the jar changed plugin.json.")
       }
       val over = generation(manifest.id)
-      PreparedPlugin(manifest, PluginManifest.read(root.resolve(manifest.id)).toOption, dir, origin, number, over)
+      val before = PluginManifest.read(root.resolve(manifest.id)).toOption
+      PreparedPlugin(manifest, before, dir, origin, number, over, PluginFiles.scan(dir))
     catch
       case NonFatal(error) =>
         Problems.ignore("What is left of it is deleted after a day")(delete(staging))
@@ -298,15 +358,16 @@ final class PluginStore(
 
   /** The user agreed: puts the copy in place. The previous version returns if this fails, with what the user allowed
     * it. `tried` means that Plugin Studio asked for it: later versions from the folder of the copy may come quietly. An
-    * `update` leaves a plugin that is switched off switched off, whatever the new version asks for. `asked`: the
-    * question named the version that is replaced, so it must still be that one. What the plugin itself has stored in
-    * its folder comes along.
+    * `update` leaves a plugin that is switched off switched off, whatever the new version asks for and whenever it was
+    * switched off. `asked`: the question named the version that is replaced, so it must still be that one. What the
+    * plugin itself has stored in its folder comes along. `turn` is the number of the request of Plugin Studio.
     */
   def install(
     plugin: PreparedPlugin,
     tried: Boolean = false,
     update: Boolean = false,
-    asked: Boolean = false
+    asked: Boolean = false,
+    turn: Long = 0
   ): Unit = locked {
     val id = plugin.manifest.id
     val target = root.resolve(id)
@@ -317,11 +378,17 @@ final class PluginStore(
       if Files.exists(note(id)) then takeBack(id)
       if asked && generation(id) != plugin.over then
         fail("Another version was installed while the question was open. Try again.")
+      if PluginFiles.scan(plugin.dir) != plugin.files then
+        fail("Something has changed the prepared copy after it was checked. Install the plugin again.")
       delete(previous)
       val replacing = Files.exists(target, LinkOption.NOFOLLOW_LINKS)
       val off = update && replacing && consent(id).exists(!_.on)
-      val seal = PluginFiles.write(plugin.dir, whole = true)
-      if replacing then PluginFiles.keep(target, plugin.dir)
+      // The data come first and the list after them, and it names only what came with the plugin.
+      if replacing then
+        PluginFiles.keep(target, plugin.dir, PluginManifest.read(target).toOption.toVector :+ plugin.manifest)
+      val seal = PluginFiles.record(plugin.dir, plugin.files)
+      if !PluginFiles.intact(plugin.dir, plugin.manifest, seal) then
+        fail("Something has changed the prepared copy after it was checked. Install the plugin again.")
       begin(id, replacing)
       try
         if replacing then Files.move(target, previous)
@@ -334,6 +401,11 @@ final class PluginStore(
         // From here on the new version counts, whatever happens to aivrelon.
         Files.delete(note(id))
         installed += id -> (plugin.origin, plugin.number)
+        if turn > 0 then
+          Problems.ignore("Then only the order within this program is known")({
+            turns.put(key(id), s"$turn ${plugin.origin}".take(Preferences.MAX_VALUE_LENGTH))
+            prefs.flush()
+          })
       catch
         case NonFatal(error) =>
           Try(takeBack(id)).failed.foreach { second =>
@@ -350,22 +422,54 @@ final class PluginStore(
   }
 
   /** Installs a new version without a question if that is still allowed at this very moment: nothing can come between
-    * the last look and the installation. `Ask`: the copy waits for the user's answer.
+    * the last look and the installation. `Ask`: the copy waits for the user's answer. `turn` is the number of the
+    * request: one that is older than what another aivrelon has installed from the same folder comes too late.
     */
-  def installQuietly(plugin: PreparedPlugin, stopped: () => Boolean = () => false): QuietUpdate = locked {
+  def installQuietly(
+    plugin: PreparedPlugin,
+    stopped: () => Boolean = () => false,
+    turn: Long = 0
+  ): QuietUpdate = locked {
     if stopped() then
       discard(plugin)
       QuietUpdate.Withdrawn
     // Before the question: a copy that is older than what came from the same folder is nothing to ask about.
-    else if installed.get(plugin.manifest.id).exists((from, number) => from == plugin.origin && number > plugin.number)
+    else if installed.get(plugin.manifest.id).exists((from, number) =>
+        from == plugin.origin && number > plugin.number
+      ) ||
+      turn > 0 && last(turns, plugin.manifest.id, plugin.origin).exists(_ > turn)
     then
       discard(plugin)
       QuietUpdate.Superseded
     else if !quiet(plugin) then QuietUpdate.Ask
     else
-      install(plugin, tried = true)
+      install(plugin, tried = true, turn = turn)
       QuietUpdate.Installed
   }
+
+  /** The user said no. What Plugin Studio asked for before that moment gets the same answer, in every aivrelon. */
+  def decline(plugin: PreparedPlugin): Unit = locked {
+    refusals.put(
+      key(plugin.manifest.id),
+      s"${System.currentTimeMillis()} ${plugin.origin}".take(Preferences.MAX_VALUE_LENGTH)
+    )
+    prefs.flush()
+    discard(plugin)
+  }
+
+  /** Whether the user has refused this plugin from this folder after the request with this number was made. */
+  def declined(id: String, source: Path, turn: Long): Boolean =
+    turn > 0 && locked(last(refusals, id, place(source))).exists(_ >= turn)
+
+  private def turns: Preferences = prefs.node("plugins-turns")
+  private def refusals: Preferences = prefs.node("plugins-declined")
+
+  /** The number that is written down for this plugin, when it was about the same folder. */
+  private def last(from: Preferences, id: String, origin: Path): Option[Long] =
+    from.get(key(id), "").split(" ", 2) match
+      case Array(number, folder)
+          if s"$number $origin".take(Preferences.MAX_VALUE_LENGTH) == s"$number $folder" => number.toLongOption
+      case _ => None
 
   private var copies = 0L
 
@@ -377,12 +481,22 @@ final class PluginStore(
     if staging.toString.startsWith(".new-") then delete(root.resolve(staging))
   }
 
-  /** Remembers what the user agreed to and turns the plugin on. */
-  def approve(manifest: PluginManifest): Unit = locked {
-    val dir = root.resolve(manifest.id)
-    if PluginManifest.read(dir) != Right(manifest) then fail("The plugin has just changed. Look at it again.")
-    // From now on these are its programs. What is data and what is not is known only from an installation.
-    if seals.get(key(manifest.id), "").isEmpty || changed(manifest, dir) then seal(manifest.id, dir, whole = false)
+  /** Remembers what the user agreed to and turns the plugin on. `plugin` is what the user saw: when something else is
+    * there now, the answer does not count.
+    */
+  def approve(plugin: InstalledPlugin): Unit = locked {
+    val dir = root.resolve(plugin.folder)
+    val manifest = PluginManifest.read(dir).toOption.filter(found => plugin.manifest.contains(found))
+      .getOrElse(fail("The plugin has just changed. Look at it again."))
+    // Sealed first and compared after that: from here on only the files that the user was asked about are allowed.
+    val known = seals.get(key(manifest.id), "")
+    val listed = known.nonEmpty && PluginFiles.sealedBy(dir, known)
+    val same = listed && PluginFiles.intact(dir, manifest, known)
+    if seen(plugin.folder, Some(manifest)) != plugin.seen then fail("The plugin has just changed. Look at it again.")
+    val seal = if same then known else if listed then PluginFiles.agree(dir, manifest) else PluginFiles.adopt(dir)
+    if PluginFiles.look(dir, manifest) != plugin.seen.programs then
+      fail("The plugin has just changed. Look at it again.")
+    seals.put(key(manifest.id), seal)
     put(manifest.id, Consent(true, manifest.level, manifest.permissions))
     prefs.flush()
   }
@@ -426,15 +540,25 @@ final class PluginStore(
     }
   }
 
+  /** The switch on the card of `plugin`: it is about the version that the card shows. */
+  def turn(plugin: InstalledPlugin, on: Boolean): Unit = locked {
+    same(plugin)
+    turn(plugin.folder, on)
+  }
+  private def same(plugin: InstalledPlugin): Unit =
+    if generation(plugin.folder) != plugin.seen.generation then
+      fail("Another version was installed meanwhile. Look at it again.")
+
   def remove(plugin: InstalledPlugin): Unit = locked {
     require(plugin.dir.getParent == root, "Not a plugin folder")
+    same(plugin)
     // The version before an interrupted installation goes too: nothing of the plugin is wanted.
     delete(root.resolve(".old-" + plugin.folder))
     delete(plugin.dir)
     Files.deleteIfExists(note(plugin.folder))
     answers.remove(key(plugin.folder))
     remember(plugin.folder, None)
-    seals.remove(key(plugin.folder))
+    Vector(seals, turns).foreach(_.remove(key(plugin.folder)))
     prefs.flush()
   }
 
@@ -459,12 +583,15 @@ final class PluginStore(
 object PluginStore:
   private val maxFiles = 5000
   private val maxBytes = 200L * 1024 * 1024
-  private val skipped = Set(".git", ".DS_Store", "__MACOSX", PluginFiles.name)
+  private val skipped = Set(".git", ".DS_Store", "__MACOSX", "__pycache__", PluginFiles.name, PluginFiles.aside)
+
+  /** The files that Plugin Studio writes before it renames them. */
+  private def halfWritten(name: String): Boolean = name.startsWith(".aivrelon-studio-") && name.endsWith(".tmp")
 
   private val unfinished = ".installing-"
 
   /** What nobody installs, builds or checks, wherever it lies. */
-  def left(name: String): Boolean = skipped(name) || packed(name)
+  def left(name: String): Boolean = skipped(name) || packed(name) || halfWritten(name)
   private[forge] val usualPatience = scala.concurrent.duration.DurationInt(5).seconds
 
   /** What a copy of this folder would hold, without reading the files. */
@@ -517,10 +644,11 @@ object PluginStore:
         val moved = other.orElse(
           (before.keySet ++ after.keySet).toVector.sorted.find(name => before.get(name) != after.get(name))
         )
-        if moved.isEmpty && !writing.busy(source) then
+        // A save that failed meanwhile may have left files that do not fit together, however quiet they lie there.
+        if moved.isEmpty && !writing.busy(source) && !writing.unfinished(source) then
           made.get
           begun
-        else if late then
+        else if late && !writing.unfinished(source) then
           fail(
             s"The folder is still changing${moved.fold("")(name => s" (\"$name\")")}, so nothing was taken. Try again when it is at rest."
           )

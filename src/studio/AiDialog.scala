@@ -10,7 +10,8 @@ import javafx.scene.layout.{Priority, Region, VBox}
 import javafx.stage.Stage
 
 /** The window where the person adds an AI of their own. */
-final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[Ai.Server], save: (Vector[Ai.Server], Option[Ai]) => Unit):
+final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, registry: Ai.Registry, changed: Option[Ai] => Unit):
+  private def load(): Vector[Ai.Server] = registry.load()
   private val fresh = "+ New AI"
 
   def open(chosen: Option[Ai.Server], over: javafx.stage.Window = owner): Unit =
@@ -153,6 +154,11 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[
         }
       })
     def stayed(url: String): Unit = ui.error("The key may still be there", s"The protected store of your system did not confirm that the key for $url is gone. Look for it there: its name is “aivrelon Plugin Studio”.", owner)
+    /** The window can be used again; what was not saved is said in it. */
+    def settled[A](work: A => Unit): scala.util.Try[A] => Unit = done =>
+      committing = false
+      window.getScene.getRoot.setDisable(false)
+      done.fold(error => message.setText("This was not saved: " + InBackground.message(error)), work)
     val add = button("Save and use", "primary-button")(if ownKey() then
       val before = current
       val others = load().filterNot(before.contains)
@@ -167,50 +173,61 @@ final class AiDialog(ui: Ui, owner: Stage, secrets: Secrets, load: () => Vector[
           committing = true
           turn += 1
           window.getScene.getRoot.setDisable(true)
-          InBackground {
-            val kept = typed.isEmpty || secrets.write(server.base, typed)
-            val left = before.map(_.base).filter(old => old != server.base && !others.exists(_.base == old))
-            left.foreach(secrets.forget)
-            (kept, left.filterNot(secrets.gone))
-          } { done =>
-            val (kept, left) = done.getOrElse((false, None))
-            committing = false
-            save(others :+ server, Some(server))
-            window.close()
-            if !kept then
-              ui.error("The key was not saved", "This system has no protected store that Studio can use. The key works until you close Studio.", owner)
-            left.foreach(stayed)
-          }
+          InBackground(registry.change { all =>
+            // Another Studio may have changed the list since this window was opened.
+            val others = all.filterNot(one => before.exists(_.name == one.name))
+            if others.exists(_.name.equalsIgnoreCase(server.name)) then (all, None)
+            else
+              val kept = typed.isEmpty || secrets.write(server.base, typed)
+              val left = before.map(_.base).filter(old => old != server.base && !others.exists(_.base == old))
+              left.foreach(secrets.forget)
+              (others :+ server, Some((kept, left.filterNot(secrets.gone))))
+          })(settled {
+            case None => message.setText(s"Another Plugin Studio has just added an AI called ${server.name}. Choose another name.")
+            case Some((kept, left)) =>
+              changed(Some(server))
+              window.close()
+              if !kept then
+                ui.error("The key was not saved", "This system has no protected store that Studio can use. The key works until you close Studio.", owner)
+              left.foreach(stayed)
+          })
     )
     val remove = button("Remove")(current.foreach { server =>
       val others = sharing(server.base)
       if ui.confirm(s"Remove ${server.name}?", if others.isEmpty then "Its address and its key are removed from this computer."
           else s"Its address is removed from this computer. The key stays, because ${others.mkString(", ")} ${if others.size == 1 then "uses" else "use"} the same address.", "Remove", window, danger = true) then
-        val rest = load().filterNot(_ == server)
         // The window stays until the key is gone: the same address, added again at once, must not lose its new key.
         committing = true
         turn += 1
         window.getScene.getRoot.setDisable(true)
-        InBackground {
-          if others.isEmpty then secrets.forget(server.base)
-          others.nonEmpty || secrets.gone(server.base)
-        } { gone =>
-          committing = false
-          save(rest, None)
+        InBackground(registry.change { all =>
+          val rest = all.filterNot(_ == server)
+          // The key goes with the last one that uses it, also when another Studio has just added one.
+          val needed = rest.exists(_.base == server.base)
+          if !needed then secrets.forget(server.base)
+          (rest, needed || secrets.gone(server.base))
+        })(settled { gone =>
+          changed(None)
           window.close()
-          if !gone.getOrElse(false) then stayed(server.base)
-        }
+          if !gone then stayed(server.base)
+        })
     })
     remove.disableProperty().bind(names.valueProperty().isEqualTo(fresh))
     val address1 = row(base, place)
     javafx.scene.layout.HBox.setHgrow(base, Priority.ALWAYS)
     val models = row(model, find)
     javafx.scene.layout.HBox.setHgrow(model, Priority.ALWAYS)
-    val space1 = Region()
-    VBox.setVgrow(space1, Priority.ALWAYS)
-    val content = VBox(12, label("Your own AI", "window-title"), label("Any server that speaks the usual OpenAI protocol: a model on this computer or a service on the internet.", "muted small wrap"),
-      field("AI", names), field("Name", name), field("Address", address1), field("Key", key), shared, field("Model", models), message, space1,
-      row(remove, space(), test, button("Cancel")(window.close()), add))
+    val form = VBox(12, label("Any server that speaks the usual OpenAI protocol: a model on this computer or a service on the internet.", "muted small wrap"),
+      field("AI", names), field("Name", name), field("Address", address1), field("Key", key), shared, field("Model", models), message)
+    // Long names and answers scroll, and the buttons are always there.
+    val scroll = ScrollPane(form)
+    scroll.setFitToWidth(true)
+    scroll.setMinHeight(80)
+    VBox.setVgrow(scroll, Priority.ALWAYS)
+    form.setPadding(Insets(0, 10, 0, 0))
+    val actions = row(remove, space(), test, button("Cancel")(window.close()), add)
+    actions.setMinHeight(Region.USE_PREF_SIZE)
+    val content = VBox(12, label("Your own AI", "window-title"), scroll, actions)
     content.setPadding(Insets(4, 0, 0, 0))
     window = ui.window("Your own AI", content, 560, 540, over)
     window.setOnHidden(_ => testing.foreach(_.cancel()))

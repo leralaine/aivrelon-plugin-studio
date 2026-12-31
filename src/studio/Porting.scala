@@ -23,6 +23,8 @@ case class PortSource(folder: Path, report: PortReport, sources: Vector[(String,
                       neighbours: Vector[Neighbour] = Vector.empty,
                       /** Those that the person chose. */
                       added: Set[String] = Set.empty,
+                      /** The same with what is in them. */
+                      taken: Vector[Neighbour] = Vector.empty,
                       /** Why some of the omitted files were not even read. */
                       unread: Map[String, String] = Map.empty):
   def id: String = JetBrainsImport.slug(report.name)
@@ -68,7 +70,10 @@ object Porting:
     val plugins = described.map(moduleOf).toSet
     val modules = plugins ++ files.flatMap { name =>
       val place = ("/" + name).split("/src/", 2)
+      // A folder beside the plugin may have nothing but resources.
+      val loose = ("/" + name).split("/resources/", 2)
       Option.when(place.size == 2)(place.head.stripPrefix("/")) ++
+        Option.when(place.size == 1 && loose.size == 2 && loose.head.nonEmpty && loose.head != "/" + module)(loose.head.stripPrefix("/")) ++
         Option.when(builds(name.split('/').last) || name.endsWith(".iml"))(name.split('/').init.mkString("/"))
     } + ""
     def nearest(name: String): String =
@@ -100,7 +105,12 @@ object Porting:
     }
     val read = JetBrainsImport.read(home, name => mine(if module.isEmpty then name else module + "/" + name), beside)
     // A module without its own licence may have that of the whole folder. Nobody but the person can tell.
-    val whole = files.filter(_.matches("(?i)(licen[sc]e|copying)([.-][a-z0-9.-]+)?"))
+    // One of a chosen module is about that module at first.
+    def licence(name: String) = name.matches("(?i)(licen[sc]e|copying)([.-][a-z0-9.-]+)?")
+    val whole = files.filter(name => licence(name) || added(owner(name)) && mine(name) && {
+        val inner = name.stripPrefix(owner(name)).stripPrefix("/")
+        licence(resources.find(inner.startsWith).fold(inner)(inner.stripPrefix(_)))
+      })
       .flatMap(name => text(root.resolve(name)).toOption.flatMap(JetBrainsImport.licenceName).map(_ -> name))
     val report = if read.licence.nonEmpty || whole.isEmpty then read
       else read.copy(licence = Some(whole.map(_._1).distinct.mkString(" or ")), licenceFrom = Some(whole.map(_._2).mkString(", ") + candidate))
@@ -112,13 +122,16 @@ object Porting:
     val (sources, omitted) = choose(found.collect { case (name, Right(text)) => name -> text })
     val unread = found.collect { case (name, Left(reason)) => name -> reason }
     def isResource(name: String) = resources.exists(name.stripPrefix(owner(name)).stripPrefix("/").startsWith)
-    val neighbours = files.filterNot(mine).filter(name => isCode(name) || isResource(name)).groupBy(owner).toVector.sortBy(_._1)
+    def counts(names: Vector[String]) = names.filter(name => isCode(name) || isResource(name)).groupBy(owner).toVector.sortBy(_._1)
       .map { (name, all) =>
         val (code, rest) = all.partition(isCode)
         Neighbour(name, code.size, rest.size, plugins(name))
       }
-    PortSource(root, report, sources, omitted ++ unread.map(_._1), neighbours, added, unread.toMap)
-  private val candidate = " of the whole folder: check that it holds for this plugin"
+    val taken = counts(files.filter(name => mine(name) && added(owner(name))))
+    // One that was chosen and has nothing here any more stays in the list, so that it can be left out.
+    val gone = (added -- taken.map(_.name) - module).filterNot(plugins).toVector.sorted.map(Neighbour(_, 0, 0, false))
+    PortSource(root, report, sources, omitted ++ unread.map(_._1), counts(files.filterNot(mine)), added, taken ++ gone, unread.toMap)
+  private val candidate = ", which is not of the plugin itself: check that it holds for this plugin"
   /** So many names of files that do not fit go to the AI. */
   val maxNamed = 200
   private def licence(report: PortReport): String = report.licence.fold("")(name =>

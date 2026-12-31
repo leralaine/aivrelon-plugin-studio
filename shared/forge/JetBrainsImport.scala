@@ -85,9 +85,8 @@ object JetBrainsImport:
     val found = mutable.LinkedHashMap.empty[String, Array[Byte]]
     var entries = 0
     var total = 0L
-    def wanted(name: String): Boolean =
-      val lower = name.toLowerCase
-      useful.exists(lower.endsWith) || lower.split('/').last.matches("(licen[sc]e|copying)(\\.(txt|md))?")
+    def licence(name: String): Boolean = name.toLowerCase.split('/').last.matches("(licen[sc]e|copying)(\\.(txt|md))?")
+    def wanted(name: String): Boolean = useful.exists(name.toLowerCase.endsWith) || licence(name)
     def limited(input: InputStream): Array[Byte] =
       val bytes = input.readNBytes(maxFile + 1)
       total += bytes.length
@@ -131,7 +130,9 @@ object JetBrainsImport:
       Using.resource(Files.newInputStream(source))(archive(_, 0))
     else found(source.getFileName.toString) = Using.resource(Files.newInputStream(source))(limited)
     beside.foreach { (name, file) =>
-      if wanted(name) && !found.contains(name) then found(name) = Using.resource(Files.newInputStream(file))(limited)
+      // The licence of another module is not the one of the plugin.
+      if wanted(name) && !licence(name) && !found.contains(name) then
+        found(name) = Using.resource(Files.newInputStream(file))(limited)
     }
     found.toMap
 

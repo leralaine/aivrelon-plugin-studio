@@ -393,7 +393,7 @@
     "jar": {
       "type": "string",
       "maxLength": 4000,
-      "pattern": "^(?![sS][rR][cC]/)(?!(.*/)?\\.\\.?/)[^/\\\\:]([^\\\\:]*[^/\\\\:])?\\.[jJ][aA][rR]$",
+      "pattern": "^(?![sS][rR][cC]/)(?!(.*/)?\\.\\.?/)[^/\\\\:*?\"<>|\\x00-\\x1f]([^\\\\:*?\"<>|\\x00-\\x1f]*[^/\\\\:*?\"<>|\\x00-\\x1f])?\\.[jJ][aA][rR]$",
       "description": "Full access: the jar with the plugin. With Java files in \"src\" aivrelon builds it by itself."
     },
     "class": {

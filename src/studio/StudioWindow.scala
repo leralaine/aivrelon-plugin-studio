@@ -69,7 +69,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   /** What the AI is working on, from the first look at the files to the end of its answer. */
   private var asking = Option.empty[Request]
   /** Answers that came while another plugin was open, by the folder that they are about; None is the start page. */
-  private var kept = Map.empty[Option[Path], (Answer, Request)]
+  private var kept = Map.empty[Option[Path], Vector[(Answer, Request)]]
   private val keptIdea = VBox(6)
   private var closed = false
   private val drafts = Drafts(home.resolve(".drafts"))
@@ -83,6 +83,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   /** Why the result cannot go to the AI. */
   private val unsendable = label("", "muted small wrap")
   private val fix = button("Fix with AI", "primary-button")(fixProblems())
+  private val fixLook = button("What Fix sends…", "link-button")(showPrompt(true))
   private val checkButton = button("Check")(check())
   private val tryButton = button("Try in aivrelon", "primary-button")(tryOut())
   private val stopTrying = button("Stop updating")(updates.stop("No more updates. If aivrelon is asking about the plugin now, your answer there decides. Press Try to update it again."))
@@ -219,7 +220,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   def close(): Unit =
     // The answer to this request will never be seen, so its words are kept.
     asking.filter(_.sent).foreach(giveBack)
-    kept.values.foreach((_, asked) => giveBack(asked))
+    kept.values.flatten.toVector.reverse.foreach((_, asked) => giveBack(asked))
     closed = true
     keepDraft()
     clock.stop()
@@ -280,10 +281,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     box.getStyleClass.addAll("studio-side", "glass-panel")
     box
 
-  private val aiDialog = AiDialog(ui, stage, secrets, () => Ai.load(prefs), (servers, chosen) =>
-    Ai.save(prefs, servers)
-    val next = chosen.getOrElse(provider.get)
-    fillProviders(next.title))
+  private val aiDialog = AiDialog(ui, stage, secrets, Ai.Registry(prefs, home.resolve(".servers.lock")), chosen =>
+    fillProviders(chosen.getOrElse(provider.get).title))
 
   private def providerBox(): HBox =
     val box = ComboBox[Ai](providers)
@@ -296,7 +295,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     box.valueProperty().bindBidirectional(provider)
     box.disableProperty().bind(busy)
     box.setAccessibleText("AI")
-    val own = iconButton("Add your own AI", "plus")(aiDialog.open(Option(provider.get).collect { case server: Ai.Server => server }, box.getScene.getWindow))
+    val own = iconButton("Add or change your own AI", "plus")(aiDialog.open(Option(provider.get).collect { case server: Ai.Server => server }, box.getScene.getWindow))
     own.disableProperty().bind(busy)
     val both = row(box, own)
     both.setSpacing(4)
@@ -401,14 +400,14 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     val chooser = DirectoryChooser()
     chooser.setTitle("Choose a folder with plugin.json")
     Option(chooser.showDialog(stage)).map(_.toPath.toAbsolutePath.normalize).foreach { folder =>
-      if !Files.isRegularFile(folder.resolve(PluginManifest.fileName)) then fail("This is not a plugin", "There is no plugin.json in this folder.")
+      if !Workspace.isPlugin(folder) then fail("This is not a plugin", "There is no plugin.json in this folder.")
       else
         val others = remembered.filterNot(_ == folder)
         if folder.getParent != home then prefs.put("opened", (folder +: others).take(10).mkString("\n").take(Preferences.MAX_VALUE_LENGTH))
         openPlugin(Workspace(folder))
     }
   private def remembered: Vector[Path] = prefs.get("opened", "").linesIterator.toVector.flatMap(line => Try(Path.of(line)).toOption)
-    .filter(folder => folder.isAbsolute && Files.isRegularFile(folder.resolve(PluginManifest.fileName)))
+    .filter(folder => folder.isAbsolute && Workspace.isPlugin(folder))
 
   // A plugin of a JetBrains IDE
 
@@ -416,7 +415,18 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     val chooser = DirectoryChooser()
     chooser.setTitle("Choose the folder with the source code of a JetBrains plugin")
     Option(chooser.showDialog(stage)).foreach(folder => portFrom(folder.toPath))
-  private[studio] def portFrom(folder: Path, added: Set[String] = Set.empty, words: String = ""): Unit =
+  /** Words and modules that were chosen for this source wait here until the plugin is made. */
+  private def portDraft(folder: Path): String = "port-" + Drafts.of(folder.toAbsolutePath.normalize)
+  private def keepPort(folder: Path, added: Set[String], words: String): Unit =
+    val text = if added.isEmpty && words.isBlank then "" else added.toVector.sorted.map("+" + _).mkString("", "\n", "\n\n") + words
+    if !drafts.write(portDraft(folder), text) then say("Your words could not be written to the disk: " + home.resolve(".drafts"))
+  private def keptPort(folder: Path): (Set[String], String) =
+    val (modules, words) = drafts.read(portDraft(folder)).split("\n", -1).toVector.span(_.startsWith("+"))
+    (modules.map(_.drop(1)).filter(name => Try(Files.isDirectory(folder.resolve(name))).getOrElse(false)).toSet, words.dropWhile(_.isEmpty).mkString("\n"))
+  private[studio] def portFrom(folder: Path): Unit =
+    val (added, words) = keptPort(folder)
+    portFrom(folder, added, words)
+  private[studio] def portFrom(folder: Path, added: Set[String], words: String): Unit =
     say("Reading the plugin…")
     InBackground(Porting.read(folder, added)) {
       case Failure(error) =>
@@ -464,7 +474,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
         wish.setMinHeight(54)
         content.getChildren.add(wish)
     val (others, modules) = source.neighbours.partition(_.plugin)
-    val choices = (modules.map(module => module.name -> module.title) ++ source.added.toVector.sorted.map(name => name -> (if name.isEmpty then "the chosen folder itself" else name))).map { (name, title) =>
+    val choices = ((modules ++ source.taken).sortBy(_.name).map(module => module.name -> module.title)).map { (name, title) =>
       val choice = CheckBox(title)
       choice.setSelected(source.added(name))
       choice.setMnemonicParsing(false)
@@ -494,14 +504,18 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       Option(dialog.getDialogPane.lookupButton(plain)).foreach(_.setDisable(!same))
     choices.foreach(_._2.selectedProperty().addListener((_, _, _) => fit()))
     fit()
+    // The code goes with a button and never with an Enter that was meant for something else.
+    Option(dialog.getDialogPane.lookupButton(rewrite)).foreach(_.asInstanceOf[Button].setDefaultButton(false))
     val found: javafx.beans.value.ChangeListener[java.lang.Boolean] = (_, _, _) => fit()
     absent.addListener(found)
     val chosen = try dialog.showAndWait().orElse(ButtonType.CANCEL) finally absent.removeListener(found)
+    keepPort(source.folder, if refusal.isEmpty || chosen == more then wanted else source.added, wish.getText)
     if chosen == more then portFrom(source.folder, wanted, wish.getText)
     else if chosen == plain then createFrom(source.id) { folder =>
       JetBrainsImport.make(source.report, folder)
       Kit.addRules(folder)
       Porting.remember(folder, source.report)
+      drafts.write(portDraft(source.folder), ""): Unit
     }
     else if chosen == rewrite then
       send("Port this JetBrains plugin to aivrelon." + (if wish.getText.isBlank then "" else "\n" + wish.getText.trim), None, Some(source),
@@ -572,7 +586,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     provider.addListener((_, _, _) => showPayload())
     withReport.selectedProperty().addListener((_, _, _) => showPayload())
     withReport.managedProperty().bind(withReport.visibleProperty())
-    val look = button("What is sent…", "link-button")(showPrompt())
+    val look = button("What is sent…", "link-button")(showPrompt(false))
     forget.managedProperty().bind(forget.visibleProperty())
     // What is on its way has them already.
     forget.disableProperty().bind(busy)
@@ -588,6 +602,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     VBox.setVgrow(result, Priority.ALWAYS)
     fix.disableProperty().bind(busy.or(absent))
     fix.managedProperty().bind(fix.visibleProperty())
+    fixLook.visibleProperty().bind(fix.visibleProperty())
+    fixLook.managedProperty().bind(fix.visibleProperty())
     unsendable.managedProperty().bind(unsendable.visibleProperty())
     fix.setTooltip(Tooltip("Sends this result and the files of the plugin to the AI"))
     stopCheck.visibleProperty().bind(checking)
@@ -599,8 +615,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     verdict.setMinHeight(Region.USE_PREF_SIZE)
     HBox.setHgrow(verdict, Priority.ALWAYS)
     verdict.setMaxWidth(Double.MaxValue)
-    Vector(stopCheck, fix).foreach(_.setMinWidth(Region.USE_PREF_SIZE))
-    val bottom = VBox(6, row(verdict, stopCheck, fix), unsendable, result)
+    Vector(stopCheck, fixLook, fix).foreach(_.setMinWidth(Region.USE_PREF_SIZE))
+    val bottom = VBox(6, row(verdict, stopCheck, fixLook, fix), unsendable, result)
     bottom.setPadding(Insets(8, 12, 10, 12))
     bottom.setMinHeight(90)
 
@@ -649,29 +665,35 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     refreshPlugins()
     openFile(PluginManifest.fileName)
     say(chosen.folder.toString)
-    val old = Saving.unfinished(chosen)
-    if Saving.broken(chosen) then askWhole(chosen, "The last save of this plugin did not come to its end, so its files may not fit together. aivrelon takes nothing from here until you have looked at them." + earlierFiles(old))
-    else if old.nonEmpty then bubble("STUDIO", "A save of this plugin did not come to its end." + earlierFiles(old) + "\nDelete this folder when you do not need it.", "system")
+    if Saving.broken(chosen) then askWhole(chosen, "The last save of this plugin did not come to its end, so its files may not fit together. aivrelon takes nothing from here until you have looked at them." + Saving.earlier(chosen))
+    else if Saving.unfinished(chosen).nonEmpty then bubble("STUDIO", "A save of this plugin did not come to its end." + Saving.earlier(chosen) + "\nDelete these copies when you do not need them.", "system")
     offerKept()
 
-  private def earlierFiles(old: Vector[Path]): String = if old.isEmpty then "" else "\nThe files as they were before it are in:\n" + old.mkString("\n")
-  private def askWhole(open: Workspace, text: String): Unit = bubble("STUDIO", text, "error", Some("The files are fine as they are" -> { () =>
-    Try(Saving.accept(open)) match
-      case Success(_) =>
-        say("aivrelon may take these files again")
-        true
-      case Failure(error) =>
-        fail("This could not be written down", InBackground.message(error))
-        false
-  }))
+  /** The button is about the saves that failed until now: one that fails later is another question. */
+  private def askWhole(open: Workspace, text: String): Unit =
+    val seen = Saving.failures(open)
+    bubble("STUDIO", text, "error", Some("The files are fine as they are" -> { () =>
+      Try(Saving.accept(open, seen)) match
+        case Success(true) => say("aivrelon may take these files again")
+        case Success(false) => anotherFailed(open)
+        case Failure(error) => fail("This could not be written down", InBackground.message(error))
+      !Saving.failures(open).exists(seen)
+    }))
+  private def anotherFailed(open: Workspace): Unit =
+    say("Another save failed meanwhile, so aivrelon still takes nothing from here")
+    askWhole(open, "Another save of this plugin did not come to its end meanwhile. Look at the files once more." + Saving.earlier(open))
   /** Half of a save must not leave Studio without a word. */
-  private def whole(open: Workspace): Boolean = !Saving.broken(open) || ui.confirm("Take these files as they are?",
-    "The last save of this plugin did not come to its end, so its files may not fit together." + earlierFiles(Saving.unfinished(open)), "Take them", stage, danger = true) && {
-      Try(Saving.accept(open)).failed.toOption.forall { error =>
-        fail("This could not be written down", InBackground.message(error))
-        false
-      }
-    }
+  private def whole(open: Workspace): Boolean =
+    val seen = Saving.failures(open)
+    !Saving.broken(open) || ui.confirm("Take these files as they are?",
+      "The last save of this plugin did not come to its end, so its files may not fit together." + Saving.earlier(open), "Take them", stage, danger = true) &&
+      (Try(Saving.accept(open, seen)) match
+        case Success(fine) =>
+          if !fine then anotherFailed(open)
+          fine
+        case Failure(error) =>
+          fail("This could not be written down", InBackground.message(error))
+          false)
 
   private def openFile(name: String): Unit = project.foreach { open =>
     opened = Some(name)
@@ -791,6 +813,10 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     InBackground(open.print(name)) { found =>
       if project.contains(open) && opened.contains(name) then found.toOption.flatten match
         case None => fail("The file was not deleted", s"$name cannot be read.")
+        // It became a text while it was looked at, and nobody has seen that.
+        case Some(now) if now.shown =>
+          openFile(name)
+          say(s"Another program replaced $name, so nothing was deleted. This is what is there now.")
         case Some(now) =>
           say("Ready")
           val newer = if before.contains(now) then "" else "Another program may have changed this file after you opened it. "
@@ -850,7 +876,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       outcome.foreach { (look, seen, answer, other) =>
         if project.contains(open) && !closed then
           show(open, look, seen.stamp)
-          if checked.exists(last => last.files.stamp == seen.stamp && last.files.differs(seen)) then
+          if checked.exists(last => last.files.stamp == seen.stamp && (last.files.differs(seen) || last.digest.nonEmpty && seen.unknown.nonEmpty)) then
             outdated = true
             showVerdict()
           if other && name == opened && loaded == before then changedOutside(name.get)
@@ -932,9 +958,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
   /** The whole request, and from here exactly this one can be sent. Looking changes nothing: an edit that is not saved is
     * taken from the editor, and it is saved when the request goes.
     */
-  private def showPrompt(): Unit = if provider.get != null then
-    // Without words of the person it is what "Fix with AI" sends.
-    val repair = ask.getText.isBlank && fix.isVisible
+  private def showPrompt(repair: Boolean): Unit = if provider.get != null then
+    val link = if repair then "What Fix sends" else "What is sent"
     val text = if repair then StudioWindow.repair else ask.getText.trim
     val typed = opened.filter(_ => edited).map(_ -> area.getText)
     val report = repair || withReport.isVisible && withReport.isSelected
@@ -944,9 +969,9 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       (!report || checked == last && !outdated)
     val here = opened
     /** Only the words about what really happened: an edit may be on the disk by now. */
-    def unsent(): Unit = say(if opened != here then s"Your text is in ${opened.getOrElse("")}. Nothing was sent. Open “What is sent” again."
-      else "Your edit was saved. Nothing was sent, because the files changed at that moment. Open “What is sent” again.")
-    def again(): Unit = say("Something changed meanwhile, so nothing was saved and nothing was sent. Open “What is sent” again.")
+    def unsent(): Unit = say(if opened != here then s"Your text is in ${opened.getOrElse("")}. Nothing was sent. Open “$link” again."
+      else s"Your edit was saved. Nothing was sent, because the files changed at that moment. Open “$link” again.")
+    def again(): Unit = say(s"Something changed meanwhile, so nothing was saved and nothing was sent. Open “$link” again.")
     say("Putting the request together…")
     prepare(text, project, None, report, typed) {
       case Left(reason) => say(reason)
@@ -964,9 +989,9 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
           case server: Ai.Server => s"${server.place}, ${server.base}"
           case other => other.place
         val first = typed.fold("")((name, _) => s" $name is not saved yet; “Send this” saves it first" +
-          (if ready.target.exists(open => updates.follows.contains(open.folder)) then ", and aivrelon, which is being updated from this folder, gets it and may start it." else "."))
+          (if ready.target.exists(live) then ", and aivrelon, which is being updated from this folder, gets it and may start it." else "."))
         val names = ready.seen.toVector.flatMap(_.files).collect { case (name, FileState.Hidden(reason)) => s"•  $name — $reason" }
-        val content = VBox(8, label(s"${if repair then "“Fix with AI” sends this" else "This goes"} to $to.$first If you change something and press Send later, the newer files go.", "muted small wrap"), shown)
+        val content = VBox(8, label(s"${if repair then "“Fix with AI” sends this" else "This goes"} to $to.$first If you change something and press ${if repair then "Fix with AI" else "Send"} later, the newer files go.", "muted small wrap"), shown)
         if names.nonEmpty then
           val list = TextArea(names.mkString("\n"))
           list.setEditable(false)
@@ -976,6 +1001,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
           content.getChildren.addAll(label("Of these files only the names go:", "muted small wrap"), list)
         if absent.get then content.getChildren.add(1, label(absentWords, "small wrap"))
         val dialog = ui.dialog("AI", "What is sent", content, 760, stage, (ButtonType.CLOSE +: Option.when(text.nonEmpty && !absent.get)(go).toVector)*)
+        // What leaves this computer goes with a button and never with an Enter that was meant for something else.
+        Option(dialog.getDialogPane.lookupButton(go)).foreach(_.asInstanceOf[Button].setDefaultButton(false))
         if dialog.showAndWait().orElse(ButtonType.CLOSE) == go then
           if busy.get then say("The AI is busy with another request, so this one was not sent.")
           else if !same(ready) then again()
@@ -988,7 +1015,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
             def over(): Unit =
               busy.set(false)
               if asking.contains(asked) then asking = None
-            InBackground(ready.disk.forall(_.still) && (!report || last.exists(one => one.digest.nonEmpty && ready.target.forall(open => !one.files.differs(open.look(true)))))) { fine =>
+            InBackground(ready.disk.forall(_.still) && (!report || last.exists(one => ready.target.forall(open => one.files.proves(open.look(true)))))) { fine =>
               if closed || asked.stopped then
                 over()
                 say("Stopped. Nothing was saved and nothing was sent.")
@@ -1019,7 +1046,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       // An edit of a file that is another kind of file by now would be missing in the request.
       val lost = typed.map(_._1).filter(name => disk.exists(files => !files.state(name).isInstanceOf[FileState.Shown]))
       // The last check must be about these files, down to what is in them: those on the disk and those that are sent.
-      val current = last.filter(one => one.digest.nonEmpty && target.exists(open => !one.files.differs(open.look(true))) &&
+      val current = last.filter(one => target.exists(open => one.files.proves(open.look(true))) &&
         seen.forall(files => one.digest.exists(files.within)))
       if lost.nonEmpty then Left(s"Another program replaced ${lost.get} while you edited it. Save your text first: Studio asks where.")
       else if seen.exists(_.size > StudioWindow.maxSent) then Left("The files of this plugin are more than five million characters, too much for an AI. Move large ones into a hidden folder.")
@@ -1103,6 +1130,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
                 s"$program\nhas not told Studio yet what it can do: it is an older version, or it was not started since it was installed. An older one switches the plugin on even if you switched it off there, and does not say what became of it. It gets a copy of the plugin as it is now, and nothing that you save later. Every other older aivrelon that runs on this computer looks into the same place and may take the copy first. Once one has it, Studio cannot call it back.", "Send", stage, danger = true) then
               if !known then strangers += program -> version
               updates.start(open, manifest.id, program, version, known)(openProgram(launcher, program)) {
+                case Failure(error: Updates.NotOpened) => fail("aivrelon could not be opened", InBackground.message(error) +
+                  "\n\nThe plugin had been handed over already and was taken back. If aivrelon runs, it may still ask about it.")
                 case Failure(error) => fail("The plugin was not sent to aivrelon", InBackground.message(error))
                 case Success(_) => sentTo(open, program, known)
               }
@@ -1134,16 +1163,18 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     }
     case _ => ()
   /** Try takes these files and a package does not, so the plugin could work here and not for others. */
-  private def packable(open: Workspace): Option[Vector[String]] =
-    val names = open.leftOut
-    Option.when(names.isEmpty || {
+  private def packable(open: Workspace): Option[Vector[String]] = open.leftOut match
+    case Left(reason) =>
+      fail("The plugin was not packed", reason)
+      None
+    case Right(names) => Option.when(names.isEmpty || {
       val list = ListView[String](FXCollections.observableArrayList(names*))
       list.setCellFactory(_ => named[String](identity))
       list.setAccessibleText("Files that a package leaves out")
       list.setPrefHeight((names.size * 26.0 + 8).min(220))
       list.setMinHeight(60)
       val go = ButtonType("Pack without them", ButtonBar.ButtonData.OK_DONE)
-      ui.dialog("Pack", "Pack without these files?", VBox(8, label(s"Try takes them and a package does not: it has no files whose names begin with a dot, and no node_modules. If the plugin reads one of these ${names.size}, give it another name first.", "wrap soft"), list),
+      ui.dialog("Pack", "Pack without these files?", VBox(8, label(s"Try takes them and a package does not: it has no rules of Studio, no node_modules and nothing whose name or folder begins with a dot. If the plugin reads one of ${if names.size == 1 then "them" else s"these ${names.size} files"}, give it another name first.", "wrap soft"), list),
         480, stage, ButtonType.CANCEL, go).showAndWait().orElse(ButtonType.CANCEL) == go
     })(names)
   private[studio] def packTo(open: Workspace, target: Path, left: Option[Vector[String]] = None): Unit =
@@ -1195,7 +1226,13 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       prepare(text, target, port, target.nonEmpty && report) { ready =>
         busy.set(false)
         asking = None
-        if closed || asked.stopped || target != project then refused()
+        if closed then refused()
+        else if asked.stopped then
+          say("Stopped. Nothing was sent, and your words are still here.")
+          refused()
+        else if target != project then
+          say(s"You left ${target.fold("the start page")(_.folder.getFileName.toString)} before the request was ready, so nothing was sent. Your words are still there.")
+          refused()
         else ready match
           case Left(reason) =>
             say(reason)
@@ -1249,34 +1286,38 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       outcome match
         case Left(reason) =>
           say(reason.linesIterator.nextOption().getOrElse(""))
-          if target.isEmpty then (if reason != "Stopped." then fail(if port.isEmpty then "There is no plugin yet" else "Nothing was ported", reason)) else bubble("STUDIO", reason, "error")
+          if target.isEmpty then
+            if port.nonEmpty then say(portStays)
+            if reason != "Stopped." then fail(if port.isEmpty then "There is no plugin yet" else "Nothing was ported", reason + (if port.isEmpty then "" else "\n\n" + portStays))
+          else bubble("STUDIO", reason, "error")
         case Right(answer) =>
           say(kind.title + " answered")
           received(answer, asked)
     else outcome match
       // Somebody waited for it: it is looked at when its plugin is open again.
       case Right(answer) =>
-        kept += target.map(_.folder) -> (answer, asked)
-        if target.map(_.folder) == project.map(_.folder) then offerKept()
+        val key = target.map(_.folder)
+        kept += key -> (kept.getOrElse(key, Vector.empty) :+ (answer, asked))
+        if key == project.map(_.folder) then offerKept(Some(asked))
         else say(s"${kind.title} answered. ${target.fold("Press New plugin")(open => s"Open ${open.folder.getFileName}")} to look at the answer.")
       case Left(reason) => say(s"There is no answer for ${target.fold("your new plugin")(_.folder.getFileName.toString)}: " + reason.linesIterator.nextOption().getOrElse(""))
 
-  /** An answer that came while its page was not open. */
-  private def offerKept(): Unit =
+  /** Answers that came while their page was not open, each with its own button; `only` is one that has just come. */
+  private def offerKept(only: Option[Request] = None): Unit =
     val key = project.map(_.folder)
     keptIdea.getChildren.clear()
-    kept.get(key).foreach { (answer, asked) =>
+    kept.getOrElse(key, Vector.empty).filter((_, asked) => key.isEmpty || only.forall(_ eq asked)).foreach { (answer, asked) =>
       val ready = asked.ready.get
       val words = s"${ready.kind.title} answered while you were elsewhere: ${counted(answer.changes.size, "file")}."
       def use(): Boolean =
         val free = !busy.get
         if !free then say("The AI is busy with another request. Look at this answer after it.")
-        else if project.map(_.folder) == key && kept.get(key).exists(_._2 eq asked) then
-          kept -= key
-          keptIdea.getChildren.clear()
+        else if project.map(_.folder) == key && kept.getOrElse(key, Vector.empty).exists(_._2 eq asked) then
+          kept += key -> kept(key).filterNot(_._2 eq asked)
+          if key.isEmpty then offerKept()
           received(answer, Request(asked.text, Some(ready.copy(target = project))))
         free
-      if key.isEmpty then keptIdea.getChildren.setAll(label(words, "small wrap"), button("Look at the answer") { use(); () })
+      if key.isEmpty then keptIdea.getChildren.addAll(label(s"$words You asked: ${Assistant.shorten(ready.text, 200)}", "small wrap"), button("Look at the answer") { use(); () })
       else
         bubble("YOU", ready.text, "user")
         bubble("STUDIO", words, "system", Some("Look at the answer" -> (() => use())))
@@ -1310,10 +1351,13 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
                       checkWaiting()
                     case Right(_) => finish()
                   }
-                case None => if target.nonEmpty then
-                  bubble("STUDIO", "The changes were not saved.", "system")
-                  // The words can be changed and sent again.
-                  giveBack(asked)
+                case None =>
+                  if target.isEmpty then say(if port.nonEmpty then portStays else "The plugin was not created. Your idea is still here.")
+                  else
+                    bubble("STUDIO", "The changes were not saved.", "system")
+                    // The words can be changed and sent again.
+                    giveBack(asked)
+  private val portStays = "Nothing was ported. What you wrote and chose is kept: choose the same source code again to go on."
   /** The question, while a check that waits does not begin. Whatever the answer is, it goes on after that. */
   private def decide(answer: Answer, target: Option[Workspace]): Option[Decision] =
     reviewing = true
@@ -1431,11 +1475,11 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     val folder = target.fold(Workspace.free(home, idOf(answer)))(_.folder)
     val next = planned(answer, folder)
     val program = starts(next, folder)
-    val live = target.exists(open => updates.follows.contains(open.folder))
+    val follows = target.exists(live)
     val warnings = program.toVector.map {
       case Right(command) => s"“Save and check” starts this program on this computer, and it can do what you can do here:\n${PluginScript.shown(command)}"
       case Left(reason) => "The check cannot start the plugin: " + reason
-    } ++ Option.when(live)("aivrelon is being updated from this folder. “Save and check” sends it this version too" +
+    } ++ Option.when(follows)("aivrelon is being updated from this folder" + (if target.exists(open => updates.follows.contains(open.folder)) then "" else " by another Plugin Studio window") + ". “Save and check” sends it this version too" +
       (if next.exists(_.exists(_.level != PluginLevel.Simple)) then ", and aivrelon starts it there, where it can do what you can do." else ".") +
       " “Save only” starts no check and stops the updates first, so this version does not go there; press Try to go on with them.") ++
       Option.when(target.exists(open => updates.mayAsk(open.folder)))("aivrelon has not said yet what became of the version that it got before. If it is asking about it now, a yes there still installs that earlier version, whatever you choose here.") ++
@@ -1450,6 +1494,9 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     val chosen = dialog.showAndWait().orElse(ButtonType.CANCEL)
     if chosen == ok then Some(Decision(true, program.flatMap(_.toOption)))
     else if chosen == only then Some(Decision(false, None)) else None
+
+  /** aivrelon gets what is saved in this folder, from here or from another Studio. */
+  private def live(open: Workspace): Boolean = updates.follows.contains(open.folder) || updates.elsewhere(open.folder)
 
   private case class Decision(checks: Boolean, starts: Option[Vector[String]])
 
@@ -1494,6 +1541,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
           case Success(open) =>
             // What the person typed meanwhile is another idea.
             if port.isEmpty && idea.getText.trim == text.trim then idea.clear()
+            port.foreach(source => drafts.write(portDraft(source.folder), ""))
             openPlugin(open)
             bubble("YOU", text, "user")
             bubble(kind.title.toUpperCase, answer.text, "assistant")
@@ -1506,7 +1554,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
 
   /** The way to the only copy of a file must not go away with a dialog. */
   private def keptAside(trouble: Saving.Trouble): Unit = if trouble.lost.nonEmpty then project.foreach(open =>
-    askWhole(open, s"${trouble.lost.mkString(", ")} could not be put back, so the files may not fit together. aivrelon takes nothing from here until you have looked at them." + earlierFiles(trouble.kept.toVector)))
+    askWhole(open, s"${trouble.lost.mkString(", ")} could not be put back, so the files may not fit together. aivrelon takes nothing from here until you have looked at them." + Saving.earlier(open)))
 
   /** `ends`: before files are saved without starting anything. A check that runs could start the new script, and aivrelon could
     * install and start the new version. Both may take seconds to end, so the page waits and the window stays alive.
