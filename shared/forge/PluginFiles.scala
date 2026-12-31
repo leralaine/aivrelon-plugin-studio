@@ -59,6 +59,14 @@ object PluginFiles:
     finally Files.deleteIfExists(temp)
     digest(folder.resolve(name))
 
+  /** The list as it lies on the disk, to put it back. */
+  def saved(folder: Path): Option[Array[Byte]] = Try(Files.readAllBytes(folder.resolve(name))).toOption
+  def restore(folder: Path, list: Option[Array[Byte]]): Unit =
+    list match
+      case Some(bytes) => Files.write(folder.resolve(name), bytes)
+      case None        => Files.deleteIfExists(folder.resolve(name))
+    ()
+
   /** Nobody knows what came with the plugin and what it made since: the list begins with what is there. */
   def adopt(folder: Path): String = record(folder, scan(folder), whole = false)
 
@@ -139,11 +147,11 @@ object PluginFiles:
         val theirs = Files.exists(target, LinkOption.NOFOLLOW_LINKS)
         def same = theirs && !link && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && digest(target) == now
         val put = next.resolve(aside).resolve(path)
-        if putAside(path) then spare(target, file, now)
+        if putAside(path) then spare(room(next, target), file, now)
         else if before.get(path).contains(now) || same then ()
         else if code(path) || starts(path) then
           // The program itself was never data.
-          if !(starts(path) && list.exists(_.files.get(path).contains(now))) then spare(put, file, now)
+          if !(starts(path) && list.exists(_.files.get(path).contains(now))) then spare(room(next, put), file, now)
         else if !theirs && Try(bring(file, target)).isSuccess then ()
         // The author did not touch this file, the plugin did.
         else if theirs && before.contains(path) && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) &&
@@ -151,8 +159,17 @@ object PluginFiles:
         then
           Files.delete(target)
           bring(file, target)
-        else spare(put, file, now)
+        else spare(room(next, put), file, now)
       }
+
+  /** The wanted place, or one beside it where a file stands in the way of a folder. */
+  private def room(root: Path, wanted: Path): Path =
+    val parts = root.relativize(wanted).iterator.asScala.toVector.map(_.toString)
+    parts.init.foldLeft(root) { (folder, part) =>
+      Iterator.from(1).map(count => folder.resolve(if count == 1 then part else s"$part-$count")).find(place =>
+        !Files.exists(place, LinkOption.NOFOLLOW_LINKS) || Files.isDirectory(place, LinkOption.NOFOLLOW_LINKS)
+      ).get
+    }.resolve(parts.last)
 
   @scala.annotation.tailrec
   private def spare(wanted: Path, file: Path, now: String, count: Int = 1): Unit =

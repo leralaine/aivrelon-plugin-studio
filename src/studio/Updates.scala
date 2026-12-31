@@ -41,17 +41,25 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
   def unsettled(folder: Path): Boolean = doubts.exists(_.folder.forall(one(_, folder))) || leaving.asScala.exists(trial => one(trial.folder, folder))
   def mayAsk(folder: Path): Boolean = unanswered.values.asScala.exists((place, _) => one(place, folder))
 
+  /** Answers that were read. One thread reads them while another may just be writing the question down. */
+  private val had = ConcurrentHashMap.newKeySet[TryRequest]()
+  private def read(request: TryRequest): Option[TryOutcome] =
+    val outcome = requests.outcome(request)
+    if outcome.nonEmpty then synchronized { had.add(request); forgotten(request) }
+    outcome
   private def reminder(request: TryRequest): Path = notes.resolve(s"$asking${request.route}@${request.turn}")
   /** The next Studio has to know about this question too. */
-  private def keep(request: TryRequest, folder: Path): Unit =
-    write(reminder(request), "asked", request, folder)
-    unanswered.put(request, (folder, true)): Unit
+  private def keep(request: TryRequest, folder: Path): Unit = synchronized {
+    if !had.contains(request) then
+      write(reminder(request), "asked", request, folder)
+      unanswered.put(request, (folder, true)): Unit
+  }
   private def forgotten(request: TryRequest): Unit =
     unanswered.remove(request)
     Try(Files.deleteIfExists(reminder(request))): Unit
   /** Looks for answers to all requests but the last one of the trial that goes on. */
   private def answers(): Unit = unanswered.asScala.toVector.foreach { case (request, (_, noted)) =>
-    if !trying.exists(_.last.contains(request)) && (stale(request) || requests.outcome(request).nonEmpty || noted && Files.notExists(reminder(request))) then forgotten(request)
+    if !trying.exists(_.last.contains(request)) && (stale(request) || read(request).nonEmpty || noted && Files.notExists(reminder(request))) then forgotten(request)
   }
   /** aivrelon has forgotten a request of that age. */
   private def stale(request: TryRequest): Boolean = request.turn < System.currentTimeMillis - day
@@ -105,7 +113,7 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
     val asked = for trial <- trying if !trial.sending; request <- trial.last yield (trial, request)
     () =>
       answers()
-      asked.map((trial, request) => Heard(trial, request, requests.outcome(request), trial.route.exists(route => requests.speaks(route.to.program)), ended(trial)))
+      asked.map((trial, request) => Heard(trial, request, read(request), trial.route.exists(route => requests.speaks(route.to.program)), ended(trial)))
 
   /** Back on the thread of the window, with the files as they are now. */
   def heard(answer: Option[Heard], now: Workspace.Look): Unit = if !closed then
@@ -209,7 +217,7 @@ final class Updates(requests: PluginTry, notes: Path, say: String => Unit, chang
   /** Takes the last request back. What aivrelon had already may be open there as a question. */
   private def end(trial: Trial): Unit = trial.last.foreach { request =>
     if unanswered.containsKey(request) then
-      if requests.waiting(request) || requests.outcome(request).nonEmpty then forgotten(request) else keep(request, trial.folder)
+      if requests.waiting(request) || read(request).nonEmpty then forgotten(request) else keep(request, trial.folder)
     trial.withdraw(requests)
   }
 

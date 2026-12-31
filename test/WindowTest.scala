@@ -394,6 +394,11 @@ class WindowTest extends munit.FunSuite:
     Thread.sleep(1500)
     assert(!Files.exists(space.folder.resolve("new")), "the new script was started")
     assertEquals(runs, 2L)
+    // The command is the same and the program is another one, so the next check asks before it starts it.
+    val before = asked.count(_.contains("Start this program?"))
+    press("Check")
+    waitFor("the check asks again")(asked.count(_.contains("Start this program?")) > before)
+    assert(!Files.exists(space.folder.resolve("new")), "it was started without a yes")
   }
 
   test("Save only stops the updates of aivrelon, and the question says what they do") {

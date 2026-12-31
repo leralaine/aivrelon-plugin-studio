@@ -179,7 +179,7 @@ final class PluginStore(
       val lost = all.map(_.getFileName.toString).filter(_.startsWith(unfinished)).map(name =>
         root.resolve(name.stripPrefix(unfinished))
       ).filterNot(there.contains)
-      (there ++ lost).map(load).sortBy(plugin => plugin.manifest.fold(plugin.folder)(_.name).toLowerCase)
+      (there ++ lost).map(load(_)).sortBy(plugin => plugin.manifest.fold(plugin.folder)(_.name).toLowerCase)
   }
 
   /** Finishes or takes back what an interrupted installation left behind. */
@@ -253,8 +253,8 @@ final class PluginStore(
     Files.delete(note(id))
 
   /** Whatever is wrong with one plugin, the others are still there. */
-  private def load(dir: Path): InstalledPlugin =
-    try look(dir)
+  private def load(dir: Path, seeing: Boolean = true): InstalledPlugin =
+    try look(dir, seeing)
     catch
       case scala.util.control.NonFatal(error) =>
         val problem = PluginProblem("", s"The files of the plugin cannot be read: ${Problems.text(error)}")
@@ -265,7 +265,7 @@ final class PluginStore(
           PluginState.Broken(Vector(problem)),
           seen(dir.getFileName.toString, None)
         )
-  private def look(dir: Path): InstalledPlugin =
+  private def look(dir: Path, seeing: Boolean): InstalledPlugin =
     val folder = dir.getFileName.toString
     val found = Try(PluginManifest.read(dir)).getOrElse(Left(Vector(PluginProblem(
       "",
@@ -284,7 +284,8 @@ final class PluginStore(
       case Left(problems)  => InstalledPlugin(folder, dir, None, PluginState.Broken(problems), seen(folder, None))
       case Right(manifest) =>
         // Looked at first: what somebody writes there after that is not what is shown.
-        val now = seen(folder, Some(manifest))
+        // It reads every program, so a look that needs only the state leaves it out.
+        val now = if seeing then seen(folder, Some(manifest)) else PluginSeen()
         val state = consent(manifest.id) match
           case Some(consent) if consent.covers(manifest) && !changed(manifest, dir) =>
             if consent.on then PluginState.On else PluginState.Off
@@ -307,14 +308,16 @@ final class PluginStore(
     * also one that was put off or that follows a failure.
     */
   def barred(manifest: PluginManifest): Option[String] = synchronized {
-    val now = load(root.resolve(manifest.id))
+    val now = load(root.resolve(manifest.id), seeing = false)
     now.state match
       case PluginState.On if now.manifest.contains(manifest) => None
       case PluginState.On  => Some("Another version was installed meanwhile. Open Settings → Plugins to start it.")
       case PluginState.Off => Some("It was switched off meanwhile.")
       case PluginState.Broken(problems) => Some(problems.mkString("\n"))
       case PluginState.NeedsApproval    => Some(
-          "Its programs are not those that you agreed to. Look at it in Settings → Plugins before it starts again."
+          (if unlisted(manifest, now.dir) then "The list of the files that aivrelon installed is gone."
+           else "Its programs are not those that you agreed to.") +
+            " Look at it in Settings → Plugins before it starts again."
         )
   }
 
@@ -322,6 +325,10 @@ final class PluginStore(
   def changed(manifest: PluginManifest, dir: Path): Boolean =
     val seal = seals.get(key(manifest.id), "")
     seal.nonEmpty && !PluginFiles.intact(dir, manifest, seal)
+
+  /** The list of the installed files is gone: an older aivrelon does not write one when it installs a new version. */
+  def unlisted(manifest: PluginManifest, dir: Path): Boolean =
+    seals.get(key(manifest.id), "").nonEmpty && Files.notExists(dir.resolve(PluginFiles.name))
   private def seals: Preferences = prefs.node("plugins-files")
 
   /** Which installation this is. */
@@ -506,8 +513,11 @@ final class PluginStore(
     val listed = known.nonEmpty && PluginFiles.sealedBy(dir, known)
     val same = listed && PluginFiles.intact(dir, manifest, known)
     if seen(plugin.folder, Some(manifest)) != plugin.seen then fail("The plugin has just changed. Look at it again.")
+    val before = PluginFiles.saved(dir)
     val seal = if same then known else if listed then PluginFiles.agree(dir, manifest) else PluginFiles.adopt(dir)
     if PluginFiles.look(dir, manifest) != plugin.seen.programs then
+      // The list returns as it was: it still tells which files came with the plugin.
+      if !same then PluginFiles.restore(dir, before)
       fail("The plugin has just changed. Look at it again.")
     seals.put(key(manifest.id), seal)
     put(manifest.id, Consent(true, manifest.level, manifest.permissions))
@@ -530,9 +540,9 @@ final class PluginStore(
   }
 
   /** Whether the installed plugin is on, and the folder of Plugin Studio that it came from. None: nobody was asked. */
-  def allowed(id: String): Option[(Boolean, Option[String])] = synchronized {
+  // Not synchronized: the window asks, and it does not wait for an installation. The settings are safe by themselves.
+  def allowed(id: String): Option[(Boolean, Option[String])] =
     consent(id).map(found => (found.on, Option(trials.get(key(id), "")).filter(_.nonEmpty)))
-  }
 
   private def trials: Preferences = prefs.node("plugins-tried")
   private def place(folder: Path): Path = Try(folder.toRealPath()).getOrElse(folder.toAbsolutePath.normalize)
@@ -561,6 +571,14 @@ final class PluginStore(
   private def same(plugin: InstalledPlugin): Unit =
     if generation(plugin.folder) != plugin.seen.generation then
       fail("Another version was installed meanwhile. Look at it again.")
+
+  /** The user does not want what the versions before left aside. */
+  def clearSpared(plugin: InstalledPlugin): Unit = locked {
+    require(plugin.dir.getParent == root, "Not a plugin folder")
+    same(plugin)
+    val place = plugin.dir.resolve(PluginFiles.aside)
+    if Files.isDirectory(place, LinkOption.NOFOLLOW_LINKS) then delete(place)
+  }
 
   def remove(plugin: InstalledPlugin): Unit = locked {
     require(plugin.dir.getParent == root, "Not a plugin folder")

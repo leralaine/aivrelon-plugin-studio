@@ -187,7 +187,10 @@ final class PluginTry(home: Path):
         case "declined" +: _   => Some(TryOutcome.Declined)
         case "superseded" +: _ => Some(TryOutcome.Superseded)
         case "failed" +: rest  => Some(TryOutcome.Failed(rest.mkString.trim))
-        case _                 => None
+        // A later aivrelon may answer with words that this Plugin Studio does not know.
+        case word +: _ if word.trim.nonEmpty =>
+          Some(TryOutcome.Failed(s"It answered \"${word.trim.take(40)}\". Update Plugin Studio to read this answer."))
+        case _ => None
     }
   private def answered(request: TryRequest): Path =
     outcomes.resolve(s"${request.id}@${request.route}@${request.turn}")
@@ -222,14 +225,16 @@ final class PluginTry(home: Path):
             else
               val turn = number(taken)
               val text = Files.readString(taken)
-              val path = Path.of((if place == requests then text.split("\n", 3)(2) else text).trim)
+              // What a later Plugin Studio writes after the path is not read.
+              val path = Path.of((if place == requests then text.split("\n", 4)(2) else text).trim)
               // The copy for an older program is called after the route too.
               val route =
                 if place == requests then name.last
                 else if path.getParent == copies then path.getFileName.toString.split("@", 2).drop(1).mkString
                 else ""
               Option.when(turn > now.minusSeconds(600).toEpochMilli)(
-                TryRequest(name.head, path, turn, updates = place == requests, route)
+                // A released Plugin Studio writes its own folder into `try`. Only what lies in `tries` is a copy.
+                TryRequest(name.head, path, turn, updates = place == requests || path.getParent != copies, route)
               )
           }.toOption.flatten
           Files.deleteIfExists(taken)

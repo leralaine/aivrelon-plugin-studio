@@ -658,7 +658,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     earlier = Vector.empty
     withReport.setSelected(false)
     chat.getChildren.clear()
-    stamp = chosen.stamp
+    stamp = Vector.empty
+    look(chosen)
     center.getChildren.setAll(pluginPage)
     title.setText(chosen.name)
     showReport(None)
@@ -742,7 +743,9 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     loaded = Some(bytes)
     title.setText(open.name)
     refreshFiles()
-    show(open, looks.incrementAndGet(), open.stamp)
+    // What was checked is older than this, whatever the look finds a moment later.
+    outdated = checked.nonEmpty
+    look(open)
     showVerdict()
 
   /** Saves the open file. False when the user has to look at something first. What another program wrote meanwhile is
@@ -884,6 +887,11 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       }
     }
   private var ticks = 0
+
+  /** Looks at the files away from the window. */
+  private def look(open: Workspace): Unit =
+    val number = looks.incrementAndGet()
+    InBackground(open.stamp)(_.foreach(now => if project.contains(open) then show(open, number, now)))
 
   /** The window shows the files as they were at this look. */
   private def show(open: Workspace, look: Long, now: Workspace.Stamp): Unit = if look > shownLook then
@@ -1131,8 +1139,12 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
     next.foreach(checkSaved)
 
   private def showMistakes(open: Workspace, problems: Vector[PluginProblem]): Unit =
-    show(open, looks.incrementAndGet(), open.stamp)
-    showReport(Some(new Checked(PluginCheck.Report(false, "plugin.json has mistakes:" +: problems.map("  " + _)), open.look(true))))
+    val number = looks.incrementAndGet()
+    InBackground(open.look(true))(_.foreach { seen =>
+      if project.contains(open) then
+        show(open, number, seen.stamp)
+        showReport(Some(new Checked(PluginCheck.Report(false, "plugin.json has mistakes:" +: problems.map("  " + _)), seen)))
+    })
 
   private def tryOut(): Unit = for open <- project if save() && whole(open) do open.manifest match
     case Left(problems) => showMistakes(open, problems)
@@ -1169,20 +1181,21 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
 
   private def pack(): Unit = for open <- project if save() && whole(open) do open.manifest match
     case Left(problems) => showMistakes(open, problems)
-    case Right(manifest) if Porting.reminder(open.folder).forall(text => ui.confirm("Pack a ported plugin?", text, "Pack", stage)) => packable(open).foreach { left =>
-      val chooser = FileChooser()
-      chooser.setTitle("Save the plugin as one file")
-      chooser.setInitialFileName(s"${manifest.id}-${manifest.version}.aivplugin")
-      chooser.getExtensionFilters.add(FileChooser.ExtensionFilter("aivrelon plugin", "*.aivplugin"))
-      Option(chooser.showSaveDialog(stage)).foreach(file => packTo(open, file.toPath, Some(left)))
-    }
+    case Right(manifest) if Porting.reminder(open.folder).forall(text => ui.confirm("Pack a ported plugin?", text, "Pack", stage)) =>
+      InBackground(open.leftOut) { found =>
+        if project.contains(open) then found.fold(error => Left(InBackground.message(error)), identity) match
+          case Left(reason) => fail("The plugin was not packed", reason)
+          case Right(names) => if packable(names) then
+            val chooser = FileChooser()
+            chooser.setTitle("Save the plugin as one file")
+            chooser.setInitialFileName(s"${manifest.id}-${manifest.version}.aivplugin")
+            chooser.getExtensionFilters.add(FileChooser.ExtensionFilter("aivrelon plugin", "*.aivplugin"))
+            Option(chooser.showSaveDialog(stage)).foreach(file => packTo(open, file.toPath, Some(names)))
+      }
     case _ => ()
   /** Try takes these files and a package does not, so the plugin could work here and not for others. */
-  private def packable(open: Workspace): Option[Vector[String]] = open.leftOut match
-    case Left(reason) =>
-      fail("The plugin was not packed", reason)
-      None
-    case Right(names) => Option.when(names.isEmpty || {
+  private def packable(names: Vector[String]): Boolean =
+    names.isEmpty || {
       val list = ListView[String](FXCollections.observableArrayList(names*))
       list.setCellFactory(_ => named[String](identity))
       list.setAccessibleText("Files that a package leaves out")
@@ -1191,7 +1204,7 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
       val go = ButtonType("Pack without them", ButtonBar.ButtonData.OK_DONE)
       ui.dialog("Pack", "Pack without these files?", VBox(8, label(s"Try takes them and a package does not: it has no rules of Studio, no node_modules and nothing whose name or folder begins with a dot. If the plugin reads one of ${if names.size == 1 then "them" else s"these ${names.size} files"}, give it another name first.", "wrap soft"), list),
         480, stage, ButtonType.CANCEL, go).showAndWait().orElse(ButtonType.CANCEL) == go
-    })(names)
+    }
   private[studio] def packTo(open: Workspace, target: Path, left: Option[Vector[String]] = None): Unit =
     InBackground(open.pack(target, left)) {
       case Success(Right(_)) => say("Packed: " + target)
@@ -1541,6 +1554,8 @@ final class StudioWindow(stage: Stage, home: Path = Workspace.home, requests: Pl
               reopen(open)
               // What was seen is allowed. If plugin.json names another program by now, the check asks again.
               starts.foreach(command => allowed += open.folder -> command)
+              // Nobody agreed to start what was only saved, also when the command looks the same.
+              if !checks then allowed -= open.folder
               if checks then checkSaved(open)
               true
       case None =>
